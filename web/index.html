@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14532d">
+<title>Rummikub Master β · AI와 대전</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">Rummikub Master <span class="beta">β</span></div>
+  <div class="opp" id="opp">
+    <span id="oppName">AI</span>
+    <span class="chip" id="oppCount" title="AI 패 장수">패 –</span>
+    <span class="chip" id="poolCount" title="더미에 남은 타일">더미 –</span>
+    <span class="chip est" id="aiEst" hidden></span>
+  </div>
+</header>
+
+<main>
+  <section id="table" class="table" aria-label="테이블"></section>
+  <div id="status" class="status" role="status"></div>
+</main>
+
+<footer class="bottom">
+  <div class="guide" id="guide" hidden>
+    <div class="gtitle" id="guideTitle"></div>
+    <div class="gtext" id="guideText"></div>
+    <div class="gbtns">
+      <button class="small" id="guidePrev">◀ 이전</button>
+      <button class="small primary" id="guideNext">다음 ▶</button>
+      <button class="small" id="guideAll">끝까지</button>
+      <button class="small" id="guideExit">그만 보기</button>
+    </div>
+  </div>
+  <div class="rackbar">
+    <span class="label">내 패 <b id="rackCount">0</b>장</span>
+    <span class="meld" id="meldInfo"></span>
+    <button class="small" id="btnLog">기록</button>
+    <button class="small" id="sortNum">숫자순</button>
+    <button class="small" id="sortColor">색깔순</button>
+  </div>
+  <section id="rack" class="rack" aria-label="내 패"></section>
+  <div class="actions">
+    <button id="btnUndo" title="이번 차례에 옮긴 것을 모두 되돌리기">되돌리기</button>
+    <button id="btnHint" class="ghost" title="학습한 AI가 내 자리라면 무엇을 할지">AI 추천</button>
+    <button id="btnDraw" class="warn">먹기</button>
+    <button id="btnDone" class="primary" disabled>완료</button>
+  </div>
+</footer>
+
+<div id="modal" class="modal" hidden>
+  <div class="card" id="modalCard"></div>
+</div>
+
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

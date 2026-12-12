@@ -38,7 +38,58 @@ with the end goal of a real-time coach that reads the phone game screen.
 | greedy-tiles vs greedy-points (2인) | 49.4% (47.2–51.5) : 50.6% |
 | 4인 (tiles / points / random / random) | 56.1% / 35.5% / 3.5% / 4.9% |
 
+## 베타: 브라우저에서 AI와 대전
+
+**▶ https://ngh3651.github.io/rummikub-master/** (폰·PC 브라우저, 설치·로그인 없음)
+
+* 학습한 AI(`models/m3_v2.npz`) 또는 그리디 봇과 1:1. 106장, 조커 2장, 첫 등록 30점.
+* 타일을 **끌어다** 묶음·빈 테이블·내 패에 놓는 방식(손가락·마우스). 눌러서 여러 장 골라 함께 끌거나 **+**를 눌러도 됩니다.
+  테이블 묶음을 쪼개고 다시 붙이는 재배치도 되고, 완료를 누르면 엔진이 규칙을 검사합니다.
+* **AI 추천**: 학습한 AI가 내 자리라면 무엇을 할지와 예상 승률. **단계별로 보기**를 누르면 지금 테이블에서 추천 배치까지
+  "어느 묶음(또는 내 패)에서 무엇을 빼서 어디에 놓는지"를 한 단계씩 보여 주며 따라 놓습니다
+  (`src/rummikub/moves.py`: 그대로 남는 타일이 가장 많도록 묶음을 짝지은 뒤 남은 이동을 나열).
+* **서버 없이 기기에서 계산**: 같은 파이썬 규칙 엔진을 [Pyodide](https://pyodide.org)로 돌리고, 정확한 솔버는 Rust 코어를
+  WebAssembly로 컴파일해 씁니다(`web/solver-wasm`, Python 기준 구현과 4,568개 사례에서 결과 100% 일치를 CI가 확인).
+  가치망의 행렬 곱은 JavaScript가 맡아 NumPy 없이 동작하고, 학습 때와 같은 수를 두는지 `tests/test_lite.py`가 확인합니다.
+  AI 한 수는 보통 0.1초 안팎.
+* 로컬 실행:
+  ```bash
+  rustup target add wasm32-unknown-unknown
+  cargo build --release --target wasm32-unknown-unknown --manifest-path web/solver-wasm/Cargo.toml
+  (cd /tmp && npm pack pyodide@314.0.8 && tar xzf pyodide-314.0.8.tgz)
+  python scripts/build_web.py --out _site --pyodide-dir /tmp/package
+  python -m http.server -d _site 8000          # http://localhost:8000
+  ```
+
 로드맵과 설계 근거: [docs/ROADMAP.md](docs/ROADMAP.md)
+
+## 개발 중: 폰 화면을 읽는 실시간 코치 (M6 프로토타입)
+
+공식 앱 화면을 PC로 미러링(`scrcpy`)해 읽고, **내 차례가 되면 무엇을 낼지 추천한 뒤 타일을 한 장씩 어디로
+옮길지 안내**합니다. 한 단계를 화면에서 확인해야 다음 단계를 보여 주고, 다르게 옮기면 그 상태에서 다시 계산합니다.
+설계·조사·측정: [docs/COACH.md](docs/COACH.md)
+
+```
+추천: 내기: 검정 9, 파랑 9 · 예상 승률 50.7% · 3단계 (~15초)
+비슷한 수: 먹기(타일 한 장 가져오기) 50.2%
+1/3. 내 패의 검정 9를 빈 곳(위에서 1번째 줄 가운데)에 놓으세요
+좋아요 (1/3)
+2/3. 내 패의 파랑 9를 검정 9 오른쪽에 붙이세요
+좋아요 (2/3)
+3/3. '노랑 9-10-11-12' 묶음의 노랑 9를 '9 그룹(검정·파랑)' 오른쪽 끝에 붙이세요
+다 됐어요! 이제 차례 끝내기를 누르세요
+```
+
+* **끌기 횟수가 가장 적은 재배치**: 같은 타일을 내는 배치 중 사람이 가장 적게 끌어도 되는 배치를 정수계획법(HiGHS)으로
+  고른다. 런을 한 장 빼서 둘로 쪼개기, 조커 자리 바꾸기, 격자 칸·여백까지 반영. 국면당 중앙값 0.01초.
+* **시간 인식**: 후보마다 AI 승률과 예상 소요 시간을 같이 계산해, 남은 시간 안에 끝나기 어려우면 간단한 수를 같이 보여 준다.
+* **화면 인식**: 템플릿 매칭 + 규칙 교정(세트 유효성, 타일당 2장). 망가뜨린 합성 화면 4,124타일에서 99.85%,
+  차례·타이머·상대 장수 포함 한 장에 약 50ms. 실제 앱은 사용자 스크린샷으로 프로필을 만들면 붙는다.
+
+```bash
+pip install -e ".[coach]"
+python scripts/coach_demo.py --seed 3 --my-turns 4 --deviate --out runs/coach_demo   # 폰 없이 합성 화면으로 전체 흐름
+```
 
 ## 빠른 시작
 
@@ -78,11 +129,17 @@ src/rummikub/
   features.py  관측 → 입력 벡터 (v1 원시 타일 정보, v2 + 다음 턴 이동성)
   mlp.py       NumPy MLP + Adam (딥러닝 라이브러리 없이 CPU 학습)
   train.py     자기대국 + TD(λ) 학습 루프 (멀티프로세스, 재개 가능)
+  lite.py      NumPy 없는 같은 AI (브라우저용)
+  play.py      사람 vs AI 세션 (규칙 검사, 테이블 배치 유지, AI 추천)
+  moves.py     "테이블 전 → 후"를 사람이 따라 할 이동 단계로 (베타의 단계별 추천)
   arena.py     대전·승률·신뢰구간 (멀티프로세스)
+  coach/       실시간 코치: board(격자) · rearrange(최소 끌기 ILP) · steps(한 장씩 안내) · tracker(화면 확인)
+               · advisor(추천+시간) · session(상태 기계) · capture(adb/창 캡처) · vision/(인식·교정·합성 화면)
 rust/          같은 솔버의 Rust 이식 (PyO3, maturin)
 tests/         브루트포스 대조, 규칙 테스트, Python↔Rust 대조
 models/        학습된 가중치
-docs/          로드맵
+web/           브라우저 베타 (UI, Pyodide 워커, solver-wasm = Rust 솔버 → WebAssembly)
+docs/          로드맵, 코치 설계(COACH.md)
 ```
 
 ## 참고 문헌

@@ -12,7 +12,8 @@ license = { text = "MIT" }
 dependencies = ["numpy>=1.24"]
 
 [project.optional-dependencies]
-dev = ["pytest>=7"]
+coach = ["scipy>=1.9", "pillow>=10.1"]
+dev = ["pytest>=7", "scipy>=1.9", "pillow>=10.1"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

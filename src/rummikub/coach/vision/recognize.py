@@ -1,0 +1,329 @@
+"""Read a game screen: table grid, my rack, whose turn it is, the timer, rack sizes.
+
+Pipeline (classical CV, CPU, a few tens of milliseconds per frame):
+
+1. **Tiles**: pixels close to the tile-face colour, holes filled (the printed number
+   makes a hole), connected components. Blobs wider than one tile (tiles touching
+   in a set) are cut at the expected tile pitch.
+2. **Number / joker**: the ink inside a tile is cropped, normalised to 24x24 and
+   compared with glyph templates (normalised correlation). The top candidates and
+   scores are kept so rule-based correction can revisit doubtful tiles.
+3. **Colour**: mean colour of the ink pixels, nearest of the four ink colours.
+4. **Grid**: tile centres snap to the profile's board grid -> ``Board``.
+5. **Turn / timer / rack sizes**: highlight pixels in each seat's panel, filled
+   fraction of the timer bar, digits in each panel.
+
+A small CNN can replace step 2 later (the interface - candidates with scores - is
+the same); with mirrored screens, templates are usually already near perfect.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Optional
+
+import numpy as np
+from PIL import Image
+from scipy import ndimage
+
+from ...tiles import COLOR_NAMES, JOKER, NUM_TYPES, Counts, tile_type
+from ..board import Board, Cell
+from .profile import ScreenProfile
+
+GLYPH = 24
+GLYPH_W = 36
+LABELS = [str(v) for v in range(1, 14)] + ["J"]
+
+
+@dataclass
+class TileRead:
+    tile: int
+    box: tuple[int, int, int, int]              # x0, y0, x1, y1 in pixels
+    candidates: list[tuple[int, float]]         # (tile type, score), best first
+    cell: Optional[Cell] = None
+
+    @property
+    def confidence(self) -> float:
+        if len(self.candidates) < 2:
+            return 1.0
+        return self.candidates[0][1] - self.candidates[1][1]
+
+
+@dataclass
+class ScreenRead:
+    board: Board
+    rack: Counts
+    board_tiles: list[TileRead]
+    rack_tiles: list[TileRead]
+    active: Optional[int]
+    timer: Optional[float]
+    hand_sizes: list[Optional[int]]
+    warnings: list[str] = field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------- glyphs
+
+def _normalise(mask: np.ndarray) -> Optional[np.ndarray]:
+    """Crop to the ink, scale to GLYPH pixels high (wide numbers keep their resolution),
+    centre on a GLYPH x GLYPH_W canvas, blur a little (tolerates 1-pixel shifts),
+    zero mean, unit norm."""
+    ys, xs = np.nonzero(mask > 0.3)
+    if len(ys) < 4:
+        return None
+    m = mask[ys.min():ys.max() + 1, xs.min():xs.max() + 1].astype(np.float32)
+    h, w = m.shape
+    scale = min(GLYPH / h, GLYPH_W / w)
+    th, tw = max(1, int(round(h * scale))), max(1, int(round(w * scale)))
+    small = np.asarray(Image.fromarray(m).resize((tw, th), Image.BOX), dtype=np.float32)
+    out = np.zeros((GLYPH, GLYPH_W), np.float32)
+    y0, x0 = (GLYPH - th) // 2, (GLYPH_W - tw) // 2
+    out[y0:y0 + th, x0:x0 + tw] = small
+    out = ndimage.gaussian_filter(out, 0.8)
+    out -= out.mean()
+    n = np.linalg.norm(out)
+    return out / n if n > 0 else None
+
+
+@dataclass
+class Templates:
+    """Glyph exemplars (nearest-neighbour by correlation; labels may repeat)."""
+
+    labels: list[str]
+    glyphs: np.ndarray                          # (n, GLYPH*GLYPH_W), unit norm
+    digit_labels: Optional[list[int]] = None    # rack-size counter digits
+    digits: Optional[np.ndarray] = None
+
+    def match(self, g: np.ndarray) -> list[tuple[str, float]]:
+        s = self.glyphs @ g.ravel()
+        best: dict[str, float] = {}
+        for lab, v in zip(self.labels, s):
+            if v > best.get(lab, -2.0):
+                best[lab] = float(v)
+        return sorted(best.items(), key=lambda kv: -kv[1])
+
+    def digit(self, g: np.ndarray) -> int:
+        s = self.digits @ g.ravel()
+        return int(self.digit_labels[int(np.argmax(s))])
+
+    def save(self, path: str) -> None:
+        np.savez_compressed(path, labels=np.array(self.labels), glyphs=self.glyphs,
+                            digit_labels=np.array(self.digit_labels or [], dtype=int),
+                            digits=self.digits if self.digits is not None else np.zeros((0, GLYPH * GLYPH_W)))
+
+    @classmethod
+    def load(cls, path: str) -> "Templates":
+        z = np.load(path)
+        d = z["digits"]
+        return cls([str(x) for x in z["labels"]], z["glyphs"],
+                   [int(x) for x in z["digit_labels"]] if d.size else None, d if d.size else None)
+
+
+# ---------------------------------------------------------------------------- recogniser
+
+class Recognizer:
+    def __init__(self, profile: ScreenProfile, templates: Templates):
+        self.p = profile
+        self.t = templates
+
+    # -- helpers ------------------------------------------------------------------
+    def _px(self, box, W, H):
+        x0, y0, x1, y1 = box
+        return int(x0 * W), int(y0 * H), int(round(x1 * W)), int(round(y1 * H))
+
+    def _face_mask(self, img: np.ndarray) -> np.ndarray:
+        d = np.abs(img.astype(np.int16) - np.array(self.p.face_rgb, np.int16)).max(axis=2)
+        return d <= self.p.face_tol
+
+    def _ink_strength(self, crop: np.ndarray) -> np.ndarray:
+        """0 = tile face, 1 = clearly ink; anti-aliased / blurred edges in between."""
+        d = np.abs(crop.astype(np.int16) - np.array(self.p.face_rgb, np.int16)).max(axis=2).astype(np.float32)
+        lo = 1.0 * self.p.face_tol
+        k = np.clip((d - lo) / (2.5 * self.p.face_tol), 0, 1)
+        # ignore a thin frame (rounded corners, outline remnants)
+        h, w = k.shape
+        fy, fx = max(1, h // 14), max(1, w // 10)
+        k[:fy] = 0
+        k[-fy:] = 0
+        k[:, :fx] = 0
+        k[:, -fx:] = 0
+        return k
+
+    def glyph_of(self, crop: np.ndarray) -> tuple[Optional[np.ndarray], np.ndarray]:
+        """(normalised glyph of the number, boolean ink mask of the whole tile)."""
+        k = self._ink_strength(crop)
+        # the number sits in the upper ~72% of the tile; the dot below it is not part of it
+        h = k.shape[0]
+        upper = k.copy()
+        upper[int(0.72 * h):] = 0
+        return _normalise(upper), k >= 0.6
+
+    def classify(self, crop: np.ndarray) -> list[tuple[int, float]]:
+        g, ink = self.glyph_of(crop)
+        if g is None:
+            return []
+        matches = self.t.match(g)
+        px = crop[ink]
+        if len(px):
+            mean = px.reshape(-1, 3).mean(axis=0)
+            dist = {c: float(np.linalg.norm(mean - np.array(rgb))) for c, rgb in self.p.ink.items()}
+        else:
+            dist = {c: 0.0 for c in self.p.ink}
+        colors = sorted(dist, key=dist.get)
+        out = []
+        for lab, s in matches[:4]:
+            if lab == "J":
+                out.append((JOKER, s))
+            else:
+                v = int(lab)
+                out.append((tile_type(COLOR_NAMES.index(colors[0]), v), s))
+        if out and out[0][0] != JOKER and len(colors) > 1:
+            # second-best colour as an extra candidate, scored a little lower
+            v = int(matches[0][0]) if matches[0][0] != "J" else None
+            if v is not None:
+                out.append((tile_type(COLOR_NAMES.index(colors[1]), v), matches[0][1] - 0.05))
+        out.sort(key=lambda x: -x[1])
+        return out
+
+    def find_tiles(self, img: np.ndarray, box, grid) -> list[tuple[int, int, int, int]]:
+        H, W = img.shape[:2]
+        x0, y0, x1, y1 = self._px(box, W, H)
+        rows, cols = grid
+        cw, ch = (x1 - x0) / cols, (y1 - y0) / rows
+        mask = self._face_mask(img[y0:y1, x0:x1])
+        mask = ndimage.binary_fill_holes(mask)
+        mask = ndimage.binary_opening(mask, iterations=1)
+        lab, n = ndimage.label(mask)
+        out = []
+        for sl in ndimage.find_objects(lab):
+            if sl is None:
+                continue
+            ys, xs = sl
+            h, w = ys.stop - ys.start, xs.stop - xs.start
+            if h < 0.5 * ch or w < 0.35 * cw:
+                continue
+            k = max(1, int(round(w / cw)))
+            for i in range(k):
+                a = xs.start + int(round(i * w / k))
+                b = xs.start + int(round((i + 1) * w / k))
+                out.append((x0 + a, y0 + ys.start, x0 + b, y0 + ys.stop))
+        return out
+
+    def _cell(self, box_px, area_box, grid, W, H) -> Cell:
+        x0, y0, x1, y1 = self._px(area_box, W, H)
+        rows, cols = grid
+        cx = (box_px[0] + box_px[2]) / 2
+        cy = (box_px[1] + box_px[3]) / 2
+        c = int((cx - x0) / ((x1 - x0) / cols))
+        r = int((cy - y0) / ((y1 - y0) / rows))
+        return min(max(r, 0), rows - 1), min(max(c, 0), cols - 1)
+
+    def _read_tiles(self, img, area_box, grid) -> list[TileRead]:
+        H, W = img.shape[:2]
+        reads = []
+        for bx in self.find_tiles(img, area_box, grid):
+            crop = img[bx[1]:bx[3], bx[0]:bx[2]]
+            cands = self.classify(crop)
+            if not cands:
+                continue
+            reads.append(TileRead(cands[0][0], bx, cands, self._cell(bx, area_box, grid, W, H)))
+        return reads
+
+    def _frac_close(self, img, box, rgb, tol=60) -> float:
+        H, W = img.shape[:2]
+        x0, y0, x1, y1 = self._px(box, W, H)
+        reg = img[y0:y1, x0:x1].astype(np.int16)
+        if reg.size == 0:
+            return 0.0
+        d = np.abs(reg - np.array(rgb, np.int16)).max(axis=2)
+        return float((d <= tol).mean())
+
+    def _timer(self, img) -> Optional[float]:
+        if self.p.timer is None:
+            return None
+        H, W = img.shape[:2]
+        x0, y0, x1, y1 = self._px(self.p.timer, W, H)
+        reg = img[y0:y1, x0:x1].astype(np.int16)
+        d = np.abs(reg - np.array(self.p.timer_rgb, np.int16)).max(axis=2)
+        cols = (d <= 60).mean(axis=0) > 0.5
+        return float(cols.mean())
+
+    def count_glyphs(self, img, box) -> list[np.ndarray]:
+        """Normalised glyphs of the rack-size digits in a panel, left to right."""
+        H, W = img.shape[:2]
+        x0, y0, x1, y1 = self._px(box, W, H)
+        reg = img[y0:y1, x0:x1].astype(np.int16)
+        if reg.size == 0:
+            return []
+        # closeness to the digit colour; threshold halfway between background and the digits
+        # (adaptive, so small blurred digits in a downscaled mirror still come out whole)
+        w = 255.0 - np.abs(reg - np.array(self.p.count_rgb, np.int16)).max(axis=2)
+        bg, peak = float(np.median(w)), float(np.percentile(w, 99.7))
+        if peak - bg < 60:
+            return []
+        soft = np.clip((w - bg) / (peak - bg), 0, 1).astype(np.float32)
+        m = soft >= 0.5
+        # label on a slightly grown mask so thin strokes (the waist of a 3) stay connected
+        lab, n = ndimage.label(ndimage.binary_dilation(m, iterations=1))
+        lab = lab * m                      # bounding boxes of the real strokes, not the grown mask
+        objs = [(i + 1, sl) for i, sl in enumerate(ndimage.find_objects(lab)) if sl is not None]
+        if not objs:
+            return []
+        tallest = max(sl[0].stop - sl[0].start for _, sl in objs)
+        glyphs = []
+        for i, sl in objs:
+            ys, xs = sl
+            h, w = ys.stop - ys.start, xs.stop - xs.start
+            if h < 0.6 * tallest or h < 0.12 * (y1 - y0):
+                continue
+            comp = np.where(lab[sl] == i, soft[sl], 0.0)
+            parts = [(0, w)]
+            if w > 1.0 * h:   # two digits touching: cut at the thinnest column near the middle
+                prof = comp.sum(axis=0)
+                lo, hi = int(0.3 * w), int(0.7 * w)
+                cut = lo + int(np.argmin(prof[lo:hi])) if hi > lo else w // 2
+                parts = [(0, cut), (cut, w)]
+            for a, b in parts:
+                g = _normalise(comp[:, a:b])
+                if g is not None:
+                    glyphs.append((xs.start + a, g))
+        glyphs.sort(key=lambda x: x[0])
+        return [g for _, g in glyphs]
+
+    def count_box(self, panel):
+        """The part of a seat panel that shows the rack size."""
+        bx0, by0, bx1, by1 = panel
+        ax0, ay0, ax1, ay1 = self.p.count_area
+        w, h = bx1 - bx0, by1 - by0
+        return bx0 + ax0 * w, by0 + ay0 * h, bx0 + ax1 * w, by0 + ay1 * h
+
+    def _count(self, img, panel) -> Optional[int]:
+        if self.t.digits is None:
+            return None
+        glyphs = self.count_glyphs(img, self.count_box(panel))
+        if not glyphs:
+            return None
+        return int("".join(str(self.t.digit(g)) for g in glyphs))
+
+    # -- public -------------------------------------------------------------------
+    def read(self, img: np.ndarray) -> ScreenRead:
+        img = np.asarray(img)[:, :, :3]
+        H, W = img.shape[:2]
+        warnings = []
+        if abs(W / H - self.p.aspect) > 0.05 * self.p.aspect:
+            warnings.append(f"화면 비율 {W / H:.2f}이 프로필({self.p.aspect:.2f})과 다릅니다")
+        board_tiles = self._read_tiles(img, self.p.board, self.p.board_grid)
+        rack_tiles = self._read_tiles(img, self.p.rack, self.p.rack_grid)
+        rows, cols = self.p.board_grid
+        board = Board(rows, cols)
+        for tr in board_tiles:
+            if tr.cell in board.cells:
+                warnings.append(f"칸 {tr.cell}에 타일이 두 개 인식됨")
+                continue
+            board.put(tr.cell, tr.tile)
+        rack = [0] * NUM_TYPES
+        for tr in rack_tiles:
+            rack[tr.tile] += 1
+        fr = [self._frac_close(img, pb, self.p.highlight_rgb) for pb in self.p.panels]
+        active = int(np.argmax(fr)) if fr and max(fr) >= self.p.highlight_min_frac else None
+        sizes = [self._count(img, pb) for pb in self.p.panels]
+        return ScreenRead(board, rack, board_tiles, rack_tiles, active, self._timer(img), sizes, warnings)
