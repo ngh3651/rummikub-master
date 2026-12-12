@@ -30,7 +30,8 @@ class Move:
     src: int                         # index of an old set, or RACK
     dst_old: Optional[int] = None    # index of the old set this target grows out of
     dst_new: Optional[int] = None    # number of a brand-new set (0, 1, ...)
-    target: int = 0                  # index into the target arrangement
+    target: int = 0                  # index into the target arrangement (-1 = back to the rack)
+    to_rack: bool = False            # put back on the rack (a tile placed this turn that isn't needed)
 
 
 @dataclass
@@ -45,7 +46,10 @@ def _overlap(a: Counter, b: Counter) -> int:
 
 
 def plan_moves(old_sets: Sequence[Sequence[int]], target_sets: Sequence[Sequence[int]]) -> Plan:
-    """``old_sets``: current table sets; ``target_sets``: final sets (old tiles + rack tiles)."""
+    """``old_sets``: current table sets; ``target_sets``: final sets.
+
+    The target may need tiles from the rack, and the current table may hold tiles put
+    down this turn that the target does not use (they go back to the rack first)."""
     old = [Counter(s) for s in old_sets]
     tgt = [Counter(s) for s in target_sets]
     # pair old and target sets, largest overlap first (identical sets pair first)
@@ -66,7 +70,8 @@ def plan_moves(old_sets: Sequence[Sequence[int]], target_sets: Sequence[Sequence
     for i, o in enumerate(old):
         keep = o & tgt[old_to_t[i]] if i in old_to_t else Counter()
         leaving.append(o - keep)
-    rack = sum(tgt, Counter()) - sum(old, Counter())
+    total_old, total_tgt = sum(old, Counter()), sum(tgt, Counter())
+    rack = total_tgt - total_old
     # changed sets that grow out of an old set first (in table order), then new sets
     order = sorted((j for j in range(len(tgt)) if j in t_to_old), key=lambda j: t_to_old[j])
     new_sets = [j for j in range(len(tgt)) if j not in t_to_old]
@@ -89,7 +94,9 @@ def plan_moves(old_sets: Sequence[Sequence[int]], target_sets: Sequence[Sequence
         for src in sorted(by_src, key=lambda s: (s == RACK, s)):
             moves.append(Move(by_src[src], src, t_to_old.get(j), new_no.get(j), j))
     assert all(v == 0 for v in rack.values()), "target is not old tiles + rack tiles"
-    return Plan(moves, old_to_t, new_sets)
+    back = [Move(sorted(lv.elements()), i, target=-1, to_rack=True) for i, lv in enumerate(leaving) if +lv]
+    assert sum((Counter(m.tiles) for m in back), Counter()) == total_old - total_tgt
+    return Plan(back + moves, old_to_t, new_sets)
 
 
 # ---------------------------------------------------------------------- wording (Korean)
@@ -106,6 +113,8 @@ def tiles_ko(ts: Sequence[int]) -> str:
 
 def set_ko(s: Sequence[int]) -> str:
     """Short name of a set as players say it: "빨강 3~6" or "7 그룹(검정·파랑·노랑)"."""
+    if len(s) == 1:
+        return tile_ko(s[0])
     real = [t for t in s if t != JOKER]
     nj = len(s) - len(real)
     if not real:
@@ -140,6 +149,10 @@ def describe(plan: Plan, old_sets: Sequence[Sequence[int]]) -> list[str]:
     out = []
     for m in plan.moves:
         src = "내 패" if m.src == RACK else f"[{set_ko(old_sets[m.src])}] 묶음"
+        if m.to_rack:
+            what = tiles_ko(m.tiles)
+            out.append(f"{src}에서 {what}{_eul(what)} 빼서 내 패로 돌려놓기")
+            continue
         if m.dst_new is not None:
             dst = f"새 묶음 {_CIRCLED[m.dst_new] if m.dst_new < len(_CIRCLED) else m.dst_new + 1}"
         else:

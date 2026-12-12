@@ -125,6 +125,7 @@ self.onmessage = async (ev) => {
     else if (cmd === "draw") result = session.human_draw();
     else if (cmd === "ai") result = session.ai_move();
     else if (cmd === "hint") result = session.hint();
+    else if (cmd === "plan") result = session.plan(JSON.stringify(args.sets), JSON.stringify(args.target));
     else throw new Error("unknown command " + cmd);
     post({ type: "reply", id, ok: true, result: JSON.parse(result), ms: performance.now() - t0 });
   } catch (e) {

@@ -144,16 +144,11 @@ function render() {
     if (picking && canTouchSet(i)) d.appendChild(slotEl("+", "", () => moveTiles([...selected], { kind: "set", idx: i })));
     table.appendChild(d);
   });
-  if (myTurn()) {
-    const d = document.createElement("div");
-    d.className = "set newzone";
-    if (guide && guide.newDest) d.classList.add("dest");
-    d.appendChild(slotEl(guide && guide.newDest ? "새 묶음 " + guide.newDest : "+ 새 묶음", "newset", () => {
-      if (selected.size) moveTiles([...selected], { kind: "new" });
-      else setStatus("타일을 끌어다 놓거나, 눌러서 고른 뒤 여기를 누르세요.");
-    }));
-    table.appendChild(d);
-  }
+  // the "new set" drop zone sticks to the bottom of the table area so it is always reachable
+  const nz = $("newzone");
+  nz.hidden = !myTurn();
+  nz.classList.toggle("dest", !!(guide && guide.newDest));
+  nz.textContent = guide && guide.newDest ? `여기에 놓으면 새 묶음 ${guide.newDest}` : "+ 여기에 놓으면 새 묶음";
   if (!liveSets().length && !myTurn()) {
     const p = document.createElement("p");
     p.style.opacity = ".7";
@@ -238,7 +233,7 @@ function moveTiles(ids, dest) {
     setStatus("등록 전에는 테이블의 묶음을 건드릴 수 없어요.", true);
     return false;
   }
-  exitGuide();
+  if (guide) snapshot();
   let target;
   if (dest.kind === "new") {
     target = [];
@@ -255,7 +250,11 @@ function moveTiles(ids, dest) {
   target.splice(at, 0, ...moving.map((m) => m.tile));
   work.sets = work.sets.filter((s) => s.length);
   selected.clear();
-  check();
+  if (guide) {
+    for (const t of work.sets.flat().concat(work.rack)) if (t.hl === "dst") t.hl = null;
+    for (const m of moving) m.tile.hl = "dst";
+    replan(moving.length);
+  } else check();
   return true;
 }
 
@@ -284,6 +283,12 @@ async function check() {
   }
   render();
 }
+
+$("newzone").addEventListener("click", () => {
+  if (!myTurn()) return;
+  if (selected.size) moveTiles([...selected], { kind: "new" });
+  else setStatus("타일을 끌어다 놓거나, 눌러서 고른 뒤 여기를 누르세요.");
+});
 
 // ---------------------------------------------------------------- drag and drop
 let drag = null;
@@ -354,7 +359,7 @@ function hitTarget(x, y, ids) {
     const ok = ids.every((id) => findTile(id).tile.fromRack);
     return ok ? { kind: "rack", el: $("rack") } : { kind: "none" };
   }
-  if (el.closest("main")) return { kind: "new", el: document.querySelector(".newzone") };
+  if (el.closest("main")) return { kind: "new", el: $("newzone") };
   return null;
 }
 
@@ -367,15 +372,67 @@ window.addEventListener("pointermove", (e) => {
   }
   e.preventDefault();
   moveGhost(e);
-  const tgt = hitTarget(e.clientX, e.clientY, drag.ids);
+  drag.lx = e.clientX;
+  drag.ly = e.clientY;
+  updateTarget();
+  edgeScroll();
+}, { passive: false });
+
+function updateTarget() {
+  const tgt = hitTarget(drag.lx, drag.ly, drag.ids);
   if (drag.target && drag.target.el) drag.target.el.classList.remove("drop-ok");
   drag.target = tgt;
   if (tgt && tgt.el) tgt.el.classList.add("drop-ok");
-  // scroll the table while dragging near its edges
-  const main = document.querySelector("main").getBoundingClientRect();
-  if (e.clientY < main.top + 30) document.querySelector("main").scrollTop -= 10;
-  else if (e.clientY > main.bottom - 30 && e.clientY < main.bottom + 10) document.querySelector("main").scrollTop += 10;
-}, { passive: false });
+}
+
+/** the visible part of the table: <main> minus the sticky "new set" bar at its bottom */
+function tableView() {
+  const r = document.querySelector("main").getBoundingClientRect();
+  const nz = $("newzone");
+  const bottom = nz.hidden ? r.bottom : Math.min(r.bottom, nz.getBoundingClientRect().top);
+  return { top: r.top, bottom };
+}
+
+/** keep scrolling the table while a dragged tile is held near its top or bottom edge */
+function edgeScroll() {
+  if (!drag || !drag.active || drag.scrolling) return;
+  const main = document.querySelector("main");
+  const speed = () => {
+    if (!drag || !drag.active) return 0;
+    const v = tableView(), y = drag.ly, zone = 44;
+    if (y < v.top + zone) return -Math.min(14, Math.ceil((v.top + zone - y) / 3));
+    if (y > v.bottom - zone && y < v.bottom) return Math.min(14, Math.ceil((y - (v.bottom - zone)) / 3));
+    return 0;
+  };
+  if (!speed()) return;
+  drag.scrolling = true;
+  const step = () => {
+    const sp = speed();
+    const before = main.scrollTop;
+    if (sp) main.scrollTop += sp;
+    if (!sp || main.scrollTop === before) {
+      if (drag) drag.scrolling = false;
+      return;
+    }
+    updateTarget();
+    requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+/** scroll so the next step's tiles and their destination are both on screen (source first if both don't fit) */
+function revealStep() {
+  const els = [document.querySelector("#table .tile.hl-src"), document.querySelector("#table .set.dest")].filter(Boolean);
+  if (!els.length) return;
+  const v = tableView(), pad = 8;
+  const rects = els.map((el) => el.getBoundingClientRect());
+  const top = Math.min(...rects.map((r) => r.top)), bottom = Math.max(...rects.map((r) => r.bottom));
+  if (top >= v.top + pad && bottom <= v.bottom - pad) return;
+  let delta;
+  if (bottom - top <= v.bottom - v.top - 2 * pad) delta = top < v.top + pad ? top - v.top - pad : bottom - v.bottom + pad;
+  else delta = rects[0].top - v.top - pad;
+  document.querySelector("main").scrollBy({ top: delta, behavior: "smooth" });
+}
 
 function endDrag(e, cancelled) {
   if (!drag || e.pointerId !== drag.pointerId) return;
@@ -455,10 +512,13 @@ async function loop() {
 
 function onUndo() {
   if (!myTurn()) return;
-  exitGuide();
   work = clone(start);
   selected.clear();
-  check();
+  if (guide) {
+    guide.history = [];
+    guide.rem = null;
+    replan();
+  } else check();
 }
 
 // ---------------------------------------------------------------- AI hint + step-by-step guide
@@ -496,8 +556,7 @@ async function onHint() {
       b2.textContent = "한 번에 놓기";
       b2.onclick = () => {
         closeModal();
-        startGuide(o);
-        guideAll();
+        startGuide(o, true);
       };
       row.append(b1, b2);
       d.appendChild(row);
@@ -512,94 +571,121 @@ async function onHint() {
   $("modal").hidden = false;
 }
 
-function startGuide(option) {
+// The guide follows the person: after every move (theirs or "다음") it re-plans from the
+// table as it is now to the recommended table, so it never has to close.
+async function startGuide(option, all = false) {
   work = clone(start);
   selected.clear();
-  guide = { steps: option.steps, win: option.win, k: 0, oldRefs: [...work.sets], newRefs: [], picks: [] };
+  guide = { target: option.table.map((s) => s.map((j) => j.t)), win: option.win, steps: [], history: [], rem: null, msg: "", seq: 0 };
+  await replan();
+  if (all) await guideAll();
+}
+
+const stepTiles = (steps) => steps.reduce((n, st) => n + st.tiles.length, 0);
+
+async function replan(moved = 0) {
+  if (!guide) return;
+  const g = guide;
+  const seq = ++g.seq;
+  const live = liveSets();
+  const res = await call("plan", { sets: live.map((s) => s.map((t) => t.t)), target: g.target });
+  if (guide !== g || seq !== g.seq) return; // a newer move already re-planned
+  g.steps = res.ok ? res.steps : [];
+  g.live = live;
+  const rem = stepTiles(g.steps);
+  if (!res.ok) g.msg = "추천 배치로 갈 수 없는 상태예요. 되돌리기를 눌러 주세요.";
+  else if (moved && g.rem != null) g.msg = rem === g.rem - moved ? "좋아요! 👍" : rem < g.rem ? "좋아요, 계속 가요." : "다르게 옮겼네요. 지금 테이블에서 다시 계산했어요.";
+  else g.msg = "";
+  g.rem = rem;
   markStep();
-  check();
+  await check();
+  revealStep();
 }
 
 function clearMarks() {
   for (const s of work.sets) {
     s.hlDest = false;
-    for (const t of s) t.hl = null;
+    for (const t of s) if (t.hl === "src") t.hl = null;
   }
-  for (const t of work.rack) t.hl = null;
+  for (const t of work.rack) if (t.hl === "src") t.hl = null;
+  $("rack").classList.remove("dest");
   if (guide) guide.newDest = null;
 }
 
-function containerOf(step, which) {
-  if (which === "src") return step.src === -1 ? work.rack : guide.oldRefs[step.src];
-  if (step.dst_new != null) return guide.newRefs[step.dst_new] || null;
-  return guide.oldRefs[step.dst_old];
+function clearAllMarks() {
+  for (const s of work.sets) for (const t of s) t.hl = null;
+  for (const t of work.rack) t.hl = null;
 }
 
 /** highlight the tiles of the next step (yellow) and where they go (dashed outline) */
-function markStep(justMoved = []) {
+function markStep() {
   clearMarks();
-  for (const t of justMoved) t.hl = "dst";
-  const step = guide.steps[guide.k];
+  const step = guide.steps[0];
   if (!step) return;
-  const src = containerOf(step, "src");
+  const live = guide.live;
+  const src = step.src === -1 ? work.rack : live[step.src];
   const pool = [...src];
-  const pick = step.tiles.map((tt) => {
-    const k = pool.findIndex((x) => x.t === tt && !x.hl);
-    return pool.splice(k, 1)[0];
-  });
-  for (const t of pick) t.hl = "src";
-  guide.picks[guide.k] = pick;
-  const dst = containerOf(step, "dst");
-  if (dst) dst.hlDest = true;
-  else guide.newDest = CIRCLED[step.dst_new] || step.dst_new + 1;
+  guide.pick = step.tiles.map((tt) => pool.splice(pool.findIndex((x) => x.t === tt), 1)[0]).filter(Boolean);
+  for (const t of guide.pick) t.hl = "src";
+  if (step.to_rack) $("rack").classList.add("dest");
+  else if (step.dst_new != null) guide.newDest = CIRCLED[step.dst_new] || step.dst_new + 1;
+  else live[step.dst_old].hlDest = true;
 }
 
-function applyStep() {
-  const step = guide.steps[guide.k];
-  const pick = guide.picks[guide.k];
-  const src = containerOf(step, "src");
-  for (const t of pick) src.splice(src.indexOf(t), 1);
-  let dst = containerOf(step, "dst");
-  if (!dst) {
+function snapshot() {
+  guide.history.push(clone(work));
+}
+
+function applyFirstStep() {
+  const step = guide.steps[0];
+  const live = guide.live;
+  const src = step.src === -1 ? work.rack : live[step.src];
+  let dst;
+  if (step.to_rack) dst = work.rack;
+  else if (step.dst_new != null) {
     dst = [];
-    dst.newNo = step.dst_new;
-    guide.newRefs[step.dst_new] = dst;
     work.sets.push(dst);
+  } else dst = live[step.dst_old];
+  for (const t of work.sets.flat().concat(work.rack)) if (t.hl === "dst") t.hl = null;
+  for (const t of guide.pick) {
+    src.splice(src.indexOf(t), 1);
+    t.hl = "dst";
   }
-  dst.push(...pick);
-  guide.k++;
-  markStep(pick);
+  dst.push(...guide.pick);
+  work.sets = work.sets.filter((x) => x.length);
+  return guide.pick.length;
 }
 
-function guideNext() {
-  if (!guide || guide.k >= guide.steps.length) return;
-  applyStep();
-  check();
+async function guideNext() {
+  if (!guide || !guide.steps.length) return;
+  snapshot();
+  const n = applyFirstStep();
+  await replan(n);
 }
 
-function guidePrev() {
-  if (!guide || guide.k === 0) return;
-  const target = guide.k - 1;
-  const steps = guide.steps;
-  const win = guide.win;
-  work = clone(start);
-  guide = { steps, win, k: 0, oldRefs: [...work.sets], newRefs: [], picks: [] };
-  markStep();
-  while (guide.k < target) applyStep();
-  check();
+async function guidePrev() {
+  if (!guide || !guide.history.length) return;
+  work = guide.history.pop();
+  guide.rem = null;
+  await replan();
+  guide.msg = "한 단계 되돌렸어요.";
+  renderGuide();
 }
 
-function guideAll() {
+async function guideAll() {
   if (!guide) return;
-  while (guide.k < guide.steps.length) applyStep();
-  check();
+  while (guide && guide.steps.length) {
+    snapshot();
+    applyFirstStep();
+    await replan();
+  }
 }
 
 function exitGuide() {
   if (!guide) return;
   clearMarks();
+  clearAllMarks();
   guide = null;
-  for (const s of work.sets) s.newNo = null;
 }
 
 function renderGuide() {
@@ -609,11 +695,13 @@ function renderGuide() {
     return;
   }
   box.hidden = false;
-  const n = guide.steps.length;
-  const done = guide.k >= n;
-  $("guideTitle").textContent = `AI 추천 따라 놓기 · ${done ? n : guide.k + 1}/${n}단계 · 예상 승률 ${(guide.win * 100).toFixed(1)}%`;
-  $("guideText").textContent = done ? "다 놓았어요. 완료를 누르면 이 수로 둡니다." : guide.steps[guide.k].text;
-  $("guidePrev").disabled = guide.k === 0;
+  const left = guide.steps.length;
+  const done = left === 0;
+  $("guideTitle").textContent = `AI 추천 따라 놓기 · ${done ? "완성" : "남은 단계 " + left} · 예상 승률 ${(guide.win * 100).toFixed(1)}%` + (guide.msg ? " · " + guide.msg : "");
+  $("guideText").textContent = done
+    ? "다 놓았어요. 완료를 누르면 이 수로 둡니다."
+    : guide.steps[0].text + " (직접 끌어 옮기거나 다음을 누르세요)";
+  $("guidePrev").disabled = !guide.history.length;
   $("guideNext").disabled = done;
   $("guideAll").disabled = done;
 }
