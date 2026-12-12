@@ -9,6 +9,9 @@
         --shot s1.png --rack "K1 R5 B13 J Y7 ..." --sizes 14,9 \\
         --shot s2.png --rack "..." --out my_phone_templates.npz
 
+For the official app use ``scripts/coach_real_app.py`` (labels by grid cell, leave-one-out
+accuracy); the profile and templates it made are in ``profiles/``.
+
 ``--init-profile my_phone.json`` writes a starting profile (the synthetic layout) to
 edit: the boxes are fractions of the screen width/height.
 """

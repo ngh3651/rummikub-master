@@ -273,3 +273,10 @@ def test_tracker_replans_after_a_drop_onto_the_wrong_set():
         b.put(st.dst, st.tile)
         u = tr.observe(b, rk)
     assert u.kind == "done" and b.is_valid()
+
+
+def test_new_set_keeps_off_the_outer_columns():
+    # the outermost columns can be half hidden on a phone; use them only when nothing else fits
+    rack = counts_from_tiles(parse_tiles("R3 R4 R5"))
+    plan = make_plan(Board(3, 10), rack, play=rack)
+    assert sorted(plan.final.cells) == [(0, 1), (0, 2), (0, 3)]

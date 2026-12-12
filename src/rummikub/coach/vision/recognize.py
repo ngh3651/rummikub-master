@@ -4,14 +4,18 @@ Pipeline (classical CV, CPU, a few tens of milliseconds per frame):
 
 1. **Tiles**: pixels close to the tile-face colour, holes filled (the printed number
    makes a hole), connected components. Blobs wider than one tile (tiles touching
-   in a set) are cut at the expected tile pitch.
+   in a set) are cut at the expected tile pitch. Apps that keep tiles on a fixed
+   lattice (the official app) use ``detect="grid"`` instead: every cell is tested for
+   a tile face just below where the number is printed, which also works when tiles
+   touch or overlap (the two rack rows do).
 2. **Number / joker**: the ink inside a tile is cropped, normalised to 24x24 and
    compared with glyph templates (normalised correlation). The top candidates and
    scores are kept so rule-based correction can revisit doubtful tiles.
 3. **Colour**: mean colour of the ink pixels, nearest of the four ink colours.
 4. **Grid**: tile centres snap to the profile's board grid -> ``Board``.
-5. **Turn / timer / rack sizes**: highlight pixels in each seat's panel, filled
-   fraction of the timer bar, digits in each panel.
+5. **Turn / timer / rack sizes**: highlight pixels in each seat's panel (or the ring
+   drawn around the avatar of the player to move), filled fraction of the timer bar
+   (or the seconds printed on that avatar), digits in each panel.
 
 A small CNN can replace step 2 later (the interface - candidates with scores - is
 the same); with mirrored screens, templates are usually already near perfect.
@@ -59,6 +63,8 @@ class ScreenRead:
     timer: Optional[float]
     hand_sizes: list[Optional[int]]
     warnings: list[str] = field(default_factory=list)
+    timer_seconds: Optional[int] = None         # seconds shown on screen, when the app prints them
+    pool_size: Optional[int] = None             # tiles left to draw, when the app shows it
 
 
 # ---------------------------------------------------------------------------- glyphs
@@ -92,6 +98,8 @@ class Templates:
     glyphs: np.ndarray                          # (n, GLYPH*GLYPH_W), unit norm
     digit_labels: Optional[list[int]] = None    # rack-size counter digits
     digits: Optional[np.ndarray] = None
+    timer_labels: Optional[list[int]] = None    # seconds-left digits (other font in some apps)
+    timer_digits: Optional[np.ndarray] = None
 
     def match(self, g: np.ndarray) -> list[tuple[str, float]]:
         s = self.glyphs @ g.ravel()
@@ -101,21 +109,46 @@ class Templates:
                 best[lab] = float(v)
         return sorted(best.items(), key=lambda kv: -kv[1])
 
-    def digit(self, g: np.ndarray) -> int:
-        s = self.digits @ g.ravel()
-        return int(self.digit_labels[int(np.argmax(s))])
+    def digit(self, g: np.ndarray, timer: bool = False) -> int:
+        labels, bank = self.digit_labels, self.digits
+        if timer and self.timer_digits is not None:
+            labels, bank = self.timer_labels, self.timer_digits
+        s = bank @ g.ravel()
+        return int(labels[int(np.argmax(s))])
 
     def save(self, path: str) -> None:
-        np.savez_compressed(path, labels=np.array(self.labels), glyphs=self.glyphs,
+        # 8-bit glyphs (with one scale per glyph) keep the file small; matching is unaffected
+        banks = {}
+        for name, a in (("glyphs", self.glyphs), ("digits", self.digits), ("timer_digits", self.timer_digits)):
+            a = np.zeros((0, GLYPH * GLYPH_W), np.float32) if a is None else np.asarray(a, np.float32)
+            scale = np.abs(a).max(axis=1, keepdims=True) / 127.0 if len(a) else np.zeros((0, 1), np.float32)
+            scale[scale == 0] = 1.0
+            banks[name] = np.round(a / scale).astype(np.int8)
+            banks[name + "_scale"] = scale.astype(np.float32)
+        np.savez_compressed(path, labels=np.array(self.labels),
                             digit_labels=np.array(self.digit_labels or [], dtype=int),
-                            digits=self.digits if self.digits is not None else np.zeros((0, GLYPH * GLYPH_W)))
+                            timer_labels=np.array(self.timer_labels or [], dtype=int), **banks)
 
     @classmethod
     def load(cls, path: str) -> "Templates":
         z = np.load(path)
-        d = z["digits"]
-        return cls([str(x) for x in z["labels"]], z["glyphs"],
-                   [int(x) for x in z["digit_labels"]] if d.size else None, d if d.size else None)
+
+        def bank(name):
+            if name not in z.files:
+                return np.zeros((0, GLYPH * GLYPH_W), np.float32)
+            a = z[name].astype(np.float32)
+            if name + "_scale" in z.files:
+                a = a * z[name + "_scale"]
+                n = np.linalg.norm(a, axis=1, keepdims=True)
+                a = a / np.where(n > 0, n, 1.0)
+            return a
+
+        g, d, t = bank("glyphs"), bank("digits"), bank("timer_digits")
+        dl = [int(x) for x in z["digit_labels"]] if "digit_labels" in z.files else []
+        tl = [int(x) for x in z["timer_labels"]] if "timer_labels" in z.files else []
+        return cls([str(x) for x in z["labels"]], g,
+                   dl if d.size else None, d if d.size else None,
+                   tl if t.size else None, t if t.size else None)
 
 
 # ---------------------------------------------------------------------------- recogniser
@@ -131,14 +164,27 @@ class Recognizer:
         return int(x0 * W), int(y0 * H), int(round(x1 * W)), int(round(y1 * H))
 
     def _face_mask(self, img: np.ndarray) -> np.ndarray:
+        if self.p.face_mode == "neutral":
+            # shaded tiles (bevel, dimple, watermark): anything bright and grey is face
+            a = img.astype(np.int16)
+            hi, lo = a.max(axis=2), a.min(axis=2)
+            return (hi >= self.p.face_min_brightness) & (hi - lo <= self.p.face_max_sat)
         d = np.abs(img.astype(np.int16) - np.array(self.p.face_rgb, np.int16)).max(axis=2)
         return d <= self.p.face_tol
 
     def _ink_strength(self, crop: np.ndarray) -> np.ndarray:
         """0 = tile face, 1 = clearly ink; anti-aliased / blurred edges in between."""
-        d = np.abs(crop.astype(np.int16) - np.array(self.p.face_rgb, np.int16)).max(axis=2).astype(np.float32)
-        lo = 1.0 * self.p.face_tol
-        k = np.clip((d - lo) / (2.5 * self.p.face_tol), 0, 1)
+        if self.p.face_mode == "neutral":
+            # ink is either clearly coloured or clearly dark; the grey face is neither
+            a = crop.astype(np.float32)
+            hi, lo = a.max(axis=2), a.min(axis=2)
+            colour = np.clip((hi - lo - (self.p.ink_min_sat - 30)) / 60.0, 0, 1)
+            dark = np.clip((self.p.ink_max_brightness + 30 - hi) / 60.0, 0, 1)
+            k = np.maximum(colour, dark)
+        else:
+            d = np.abs(crop.astype(np.int16) - np.array(self.p.face_rgb, np.int16)).max(axis=2).astype(np.float32)
+            lo = 1.0 * self.p.face_tol
+            k = np.clip((d - lo) / (2.5 * self.p.face_tol), 0, 1)
         # ignore a thin frame (rounded corners, outline remnants)
         h, w = k.shape
         fy, fx = max(1, h // 14), max(1, w // 10)
@@ -151,11 +197,13 @@ class Recognizer:
     def glyph_of(self, crop: np.ndarray) -> tuple[Optional[np.ndarray], np.ndarray]:
         """(normalised glyph of the number, boolean ink mask of the whole tile)."""
         k = self._ink_strength(crop)
-        # the number sits in the upper ~72% of the tile; the dot below it is not part of it
+        # the number sits in the upper part of the tile; the dot / logo below it is not part of it
         h = k.shape[0]
+        a, b = self.p.glyph_band
         upper = k.copy()
-        upper[int(0.72 * h):] = 0
-        return _normalise(upper), k >= 0.6
+        upper[:int(a * h)] = 0
+        upper[int(b * h):] = 0
+        return _normalise(upper), upper >= 0.6
 
     def classify(self, crop: np.ndarray) -> list[tuple[int, float]]:
         g, ink = self.glyph_of(crop)
@@ -185,6 +233,8 @@ class Recognizer:
         return out
 
     def find_tiles(self, img: np.ndarray, box, grid) -> list[tuple[int, int, int, int]]:
+        if self.p.detect == "grid":
+            return self.find_tiles_grid(img, box, grid)
         H, W = img.shape[:2]
         x0, y0, x1, y1 = self._px(box, W, H)
         rows, cols = grid
@@ -206,6 +256,33 @@ class Recognizer:
                 a = xs.start + int(round(i * w / k))
                 b = xs.start + int(round((i + 1) * w / k))
                 out.append((x0 + a, y0 + ys.start, x0 + b, y0 + ys.stop))
+        return out
+
+    def find_tiles_grid(self, img: np.ndarray, box, grid) -> list[tuple[int, int, int, int]]:
+        """Test every cell of a fixed lattice for a tile; return the face box inside each."""
+        H, W = img.shape[:2]
+        x0, y0, x1, y1 = self._px(box, W, H)
+        rows, cols = grid
+        cw, ch = (x1 - x0) / cols, (y1 - y0) / rows
+        # the number is a hole in the face; filling it once for the whole area is enough
+        # (the background between tiles always reaches the edge of the area)
+        face = ndimage.binary_fill_holes(self._face_mask(img[y0:y1, x0:x1]))
+        pa, pb = self.p.presence_band
+        out = []
+        for r in range(rows):
+            for c in range(cols):
+                ca, cb = int(round(r * ch)), int(round((r + 1) * ch))
+                xa, xb = int(round(c * cw)), int(round((c + 1) * cw))
+                probe = face[ca + int(pa * ch):ca + int(pb * ch), xa + int(0.2 * cw):xa + int(0.8 * cw)]
+                if probe.size == 0 or probe.mean() < 0.5:
+                    continue
+                m = face[ca:cb, xa:xb]
+                ys = np.nonzero(m.mean(axis=1) >= 0.5)[0]
+                xs = np.nonzero(m.mean(axis=0) >= 0.5)[0]
+                if len(ys) < 0.5 * ch or len(xs) < 0.35 * cw:
+                    continue
+                out.append((x0 + xa + int(xs[0]), y0 + ca + int(ys[0]),
+                            x0 + xa + int(xs[-1]) + 1, y0 + ca + int(ys[-1]) + 1))
         return out
 
     def _cell(self, box_px, area_box, grid, W, H) -> Cell:
@@ -247,8 +324,9 @@ class Recognizer:
         cols = (d <= 60).mean(axis=0) > 0.5
         return float(cols.mean())
 
-    def count_glyphs(self, img, box) -> list[np.ndarray]:
-        """Normalised glyphs of the rack-size digits in a panel, left to right."""
+    def count_glyphs(self, img, box, rgb=None) -> list[np.ndarray]:
+        """Normalised glyphs of the digits of colour ``rgb`` (default: the rack-size
+        counter) inside ``box``, left to right."""
         H, W = img.shape[:2]
         x0, y0, x1, y1 = self._px(box, W, H)
         reg = img[y0:y1, x0:x1].astype(np.int16)
@@ -256,7 +334,8 @@ class Recognizer:
             return []
         # closeness to the digit colour; threshold halfway between background and the digits
         # (adaptive, so small blurred digits in a downscaled mirror still come out whole)
-        w = 255.0 - np.abs(reg - np.array(self.p.count_rgb, np.int16)).max(axis=2)
+        rgb = self.p.count_rgb if rgb is None else rgb
+        w = 255.0 - np.abs(reg - np.array(rgb, np.int16)).max(axis=2)
         bg, peak = float(np.median(w)), float(np.percentile(w, 99.7))
         if peak - bg < 60:
             return []
@@ -296,13 +375,44 @@ class Recognizer:
         w, h = bx1 - bx0, by1 - by0
         return bx0 + ax0 * w, by0 + ay0 * h, bx0 + ax1 * w, by0 + ay1 * h
 
-    def _count(self, img, panel) -> Optional[int]:
+    def _count(self, img, panel, box=None) -> Optional[int]:
         if self.t.digits is None:
             return None
-        glyphs = self.count_glyphs(img, self.count_box(panel))
+        glyphs = self.count_glyphs(img, box or self.count_box(panel))
         if not glyphs:
             return None
         return int("".join(str(self.t.digit(g)) for g in glyphs))
+
+    def ring_fraction(self, img, avatar) -> float:
+        """Share of the sampled ring arc around an avatar that is not plain background."""
+        H, W = img.shape[:2]
+        cx, cy, r = avatar[0] * W, avatar[1] * H, avatar[2] * H
+        ang = np.deg2rad(np.arange(self.p.ring_angles[0], self.p.ring_angles[1], 2.0))
+        rad = r * np.linspace(self.p.ring_band[0], self.p.ring_band[1], 6)
+        xs = np.clip(np.round(cx + rad[:, None] * np.cos(ang)).astype(int), 0, W - 1)
+        ys = np.clip(np.round(cy - rad[:, None] * np.sin(ang)).astype(int), 0, H - 1)
+        px = img[ys, xs].astype(np.int16)
+        far = np.abs(px - np.array(self.p.ring_bg_rgb, np.int16)).max(axis=2) > self.p.ring_bg_tol
+        return float((far.mean(axis=0) > 0.5).mean())
+
+    def avatar_seconds(self, img, avatar) -> Optional[int]:
+        """Seconds left, printed on the avatar of the player to move."""
+        if self.t.digits is None:
+            return None
+        H, W = img.shape[:2]
+        cx, cy, r = avatar[0] * W, avatar[1] * H, avatar[2] * H
+        box = ((cx - 0.6 * r) / W, (cy - 0.45 * r) / H, (cx + 0.6 * r) / W, (cy + 0.45 * r) / H)
+        glyphs = self.count_glyphs(img, box, self.p.timer_rgb)
+        if not glyphs or len(glyphs) > 3:
+            return None
+        return int("".join(str(self.t.digit(g, timer=True)) for g in glyphs))
+
+    def _turn(self, img) -> Optional[int]:
+        if self.p.turn_mode == "ring":
+            fr = [self.ring_fraction(img, av) for av in self.p.avatars]
+            return int(np.argmax(fr)) if fr and max(fr) >= self.p.ring_min_frac else None
+        fr = [self._frac_close(img, pb, self.p.highlight_rgb) for pb in self.p.panels]
+        return int(np.argmax(fr)) if fr and max(fr) >= self.p.highlight_min_frac else None
 
     # -- public -------------------------------------------------------------------
     def read(self, img: np.ndarray) -> ScreenRead:
@@ -323,7 +433,18 @@ class Recognizer:
         rack = [0] * NUM_TYPES
         for tr in rack_tiles:
             rack[tr.tile] += 1
-        fr = [self._frac_close(img, pb, self.p.highlight_rgb) for pb in self.p.panels]
-        active = int(np.argmax(fr)) if fr and max(fr) >= self.p.highlight_min_frac else None
+        active = self._turn(img)
         sizes = [self._count(img, pb) for pb in self.p.panels]
-        return ScreenRead(board, rack, board_tiles, rack_tiles, active, self._timer(img), sizes, warnings)
+        timer, seconds = None, None
+        if self.p.timer_mode == "avatar":
+            if active is not None and active < len(self.p.avatars):
+                seconds = self.avatar_seconds(img, self.p.avatars[active])
+        else:
+            timer = self._timer(img)
+        pool = self._count(img, None, self.p.pool) if self.p.pool is not None else None
+        if pool is not None and all(x is not None for x in sizes):
+            # every tile is on the table, on a rack or in the pool: a cheap sanity check of the read
+            total = sum(board.counts()) + sum(sizes) + pool
+            if total != 2 * NUM_TYPES:   # two copies of every tile type, jokers included
+                warnings.append(f"타일 수가 맞지 않음: 판 {sum(board.counts())} + 손패 {sum(sizes)} + 더미 {pool} = {total}")
+        return ScreenRead(board, rack, board_tiles, rack_tiles, active, timer, sizes, warnings, seconds, pool)
