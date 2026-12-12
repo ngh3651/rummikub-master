@@ -1,7 +1,13 @@
 """Baseline tournament: random vs greedy bots (2-player and 4-player), all CPU cores."""
 
 import argparse
+import os
 import sys
+
+# Self-play runs one process per core; tiny matrix products are fastest single-threaded
+# (multi-threaded BLAS in every worker oversubscribes the CPU badly).
+for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(_v, "1")
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))

@@ -6,7 +6,20 @@
 A self-play Rummikub AI that learns from the rules alone (no hand-written strategy), trained on CPU only,
 with the end goal of a real-time coach that reads the phone game screen.
 
-## 현재 상태 (M0 + M2)
+## 현재 상태 (M0 + M2 + M3)
+
+**M3: 규칙만 알고 자기대국으로 배운 AI가 greedy 봇을 2인 66.5%, 4인 47.5%(기준 25%)로 이깁니다.**
+
+| 학습한 AI (`models/m3_v2.npz`) vs greedy-tiles | 승률 (95% 신뢰구간) |
+|---|---|
+| 2인, 1,000판 | **66.5%** (63.5–69.4) |
+| 4인 (AI 1 + greedy 3), 600판 | **47.5%** (43.5–51.5), 기준 25% |
+
+* **after-state 가치망** (NumPy MLP, CPU): 솔버가 "최대한 내기"와 "일부 남기기" 후보를 만들고, 망이 각 후보 뒤의
+  상태와 "먹기"(뽑힐 수 있는 타일 전체의 기대값)를 평가해 고른다. 전략 규칙은 하나도 없다.
+* 자기대국 학습 총 18,300판, 4코어 CPU로 약 36분 (MC 8,000판 → TD(λ) 8,000판 → v2 2,300판). 다음 턴 이동성(솔버로 정확히 계산)을 입력에 더한 v2가
+  v1(49.9%)보다 크게 강하다. 자세한 실험과 틀렸던 진단: [ROADMAP 4.3](docs/ROADMAP.md#m3-결과-a-단계-탐색-없이-1수-평가만)
+
 
 * **정확한 규칙 엔진**: 테이블을 타일 멀티셋으로 보고, 합법 여부를 동적계획법으로 정확히 판정
   (van Rijn et al. 2015 확장: 조커, 테이블 제약, 30점 등록, 임의 가중치, 실제 배치 복원)
@@ -34,6 +47,8 @@ pip install -e ".[dev]"
 pip install ./rust                          # (선택) Rust 코어: Rust 툴체인 필요, 20배 이상 빠름
 pytest -q                                   # 규칙·솔버·백엔드 대조 테스트
 python scripts/baseline_arena.py --games 2000
+python scripts/train_m3.py --out runs/m3 --features 2 --minutes 9   # 자기대국 학습 (이어서 실행 가능)
+python scripts/decision_stats.py models/m3_v2.npz --games 120      # greedy와 결정 비교
 ```
 
 Rust 코어가 없으면 자동으로 순수 Python 구현을 씁니다 (`RUMMIKUB_PURE_PYTHON=1`로 강제 가능).
@@ -59,10 +74,14 @@ src/rummikub/
   solver.py    정확한 배치 솔버 (최대 가중치 합법 수, 등록 30점, 배치 복원)
   belief.py    안 보이는 타일의 위치 확률
   game.py      게임 진행, 관측(내가 볼 수 있는 정보만), 점수
-  agents/      기준 봇 (측정용)
+  agents/      기준 봇 (측정용) + value.py (학습한 가치망 AI)
+  features.py  관측 → 입력 벡터 (v1 원시 타일 정보, v2 + 다음 턴 이동성)
+  mlp.py       NumPy MLP + Adam (딥러닝 라이브러리 없이 CPU 학습)
+  train.py     자기대국 + TD(λ) 학습 루프 (멀티프로세스, 재개 가능)
   arena.py     대전·승률·신뢰구간 (멀티프로세스)
 rust/          같은 솔버의 Rust 이식 (PyO3, maturin)
 tests/         브루트포스 대조, 규칙 테스트, Python↔Rust 대조
+models/        학습된 가중치
 docs/          로드맵
 ```
 
