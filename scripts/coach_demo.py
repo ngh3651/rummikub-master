@@ -25,6 +25,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 from rummikub.agents import GreedyAgent  # noqa: E402
 from rummikub.agents.value import ValueAgent  # noqa: E402
 from rummikub.coach.board import Board, tile_ko  # noqa: E402
+from rummikub.coach import default_model  # noqa: E402
 from rummikub.coach.session import CoachConfig, CoachSession  # noqa: E402
 from rummikub.coach.steps import NoRoom, make_plan  # noqa: E402
 from rummikub.coach.vision.calibrate import synthetic_templates  # noqa: E402
@@ -41,7 +42,7 @@ def main() -> None:
     ap.add_argument("--seed", type=int, default=3)
     ap.add_argument("--players", type=int, default=2)
     ap.add_argument("--my-turns", type=int, default=4, help="stop after coaching this many of my turns")
-    ap.add_argument("--model", default=os.path.join(os.path.dirname(__file__), "..", "models", "m3_v2.npz"))
+    ap.add_argument("--model", help="value-net weights (default: the strongest for --players)")
     ap.add_argument("--deviate", action="store_true", help="misplace one tile once to show re-planning")
     ap.add_argument("--out", default=None, help="folder for frames (PNG) and the transcript")
     args = ap.parse_args()
@@ -52,7 +53,7 @@ def main() -> None:
     rows, cols = SYNTHETIC.board_grid
     board = Board(rows, cols)
     rec = Recognizer(SYNTHETIC, synthetic_templates())
-    coach = CoachSession(rec, ValueAgent(MLP.load(args.model), seed=args.seed), rules,
+    coach = CoachSession(rec, ValueAgent(MLP.load(args.model or default_model(args.players)), seed=args.seed), rules,
                          CoachConfig(my_seat=0, turn_seconds=60))
     bots = {p: GreedyAgent("tiles") for p in range(1, args.players)}
     names = ["Me", "A", "B", "C"][: args.players]
