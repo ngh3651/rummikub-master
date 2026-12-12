@@ -65,6 +65,7 @@ class ScreenRead:
     warnings: list[str] = field(default_factory=list)
     timer_seconds: Optional[int] = None         # seconds shown on screen, when the app prints them
     pool_size: Optional[int] = None             # tiles left to draw, when the app shows it
+    dragging: bool = False                      # a tile off the table lattice: someone is moving it
 
 
 # ---------------------------------------------------------------------------- glyphs
@@ -285,6 +286,165 @@ class Recognizer:
                             x0 + xa + int(xs[-1]) + 1, y0 + ca + int(ys[-1]) + 1))
         return out
 
+    # -- lattices that move -------------------------------------------------------------
+    def _scan(self, face, ox, oy, px_, py_, cols, rows, tile_w, tile_h):
+        """Test the lattice cells (tile-sized boxes at ox + c*px_, oy + r*py_) for a tile face;
+        returns [(box in area pixels, (r, c))]."""
+        pa, pb = self.p.presence_band
+        H, W = face.shape
+        out = []
+        for r in range(rows):
+            for c in range(cols):
+                xa, ya = ox + c * px_, oy + r * py_
+                # the probe sits below the number, in the middle of the tile
+                ca = int(round(ya + pa * py_ - 0.5 * (py_ - tile_h)))
+                cb = int(round(ya + pb * py_ - 0.5 * (py_ - tile_h)))
+                probe = face[max(0, ca):max(0, cb), max(0, int(xa + 0.2 * tile_w)):max(0, int(xa + 0.8 * tile_w))]
+                if probe.size == 0 or probe.mean() < 0.5:
+                    continue
+                y0, y1 = max(0, int(round(ya))), min(H, int(round(ya + tile_h)))
+                x0, x1 = max(0, int(round(xa))), min(W, int(round(xa + tile_w)))
+                m = face[y0:y1, x0:x1]
+                ys = np.nonzero(m.mean(axis=1) >= 0.5)[0]
+                xs = np.nonzero(m.mean(axis=0) >= 0.5)[0]
+                if len(ys) < 0.5 * tile_h or len(xs) < 0.35 * tile_w:
+                    continue
+                out.append(((x0 + int(xs[0]), y0 + int(ys[0]), x0 + int(xs[-1]) + 1, y0 + int(ys[-1]) + 1), (r, c)))
+        return out
+
+    @staticmethod
+    def _phase(values, pitch) -> float:
+        """Common offset of positions on a lattice of this pitch (robust circular median)."""
+        v = np.asarray(values, float) % pitch
+        ang = v / pitch * 2 * np.pi
+        mean = np.arctan2(np.sin(ang).mean(), np.cos(ang).mean()) % (2 * np.pi) / (2 * np.pi) * pitch
+        d = (v - mean + pitch / 2) % pitch - pitch / 2      # residuals around the mean
+        return float((mean + np.median(d)) % pitch)
+
+    @classmethod
+    def _fit_lattice(cls, values, pitch) -> tuple[float, float]:
+        """(offset, pitch): the pitch guessed from the tile size is refined by a line fit
+        through the positions, so far columns stay aligned on small (downscaled) screens."""
+        v = np.asarray(values, float)
+        if len(np.unique(np.round(v))) >= 3:
+            # the guess from the tile size can be a few % off; pick the pitch (within 10%) on
+            # which the measured edges line up best, then refine it with a line fit
+            cand = pitch * np.linspace(0.9, 1.1, 81)
+            coh = np.abs(np.exp(2j * np.pi * v[None, :] / cand[:, None]).mean(axis=1))
+            coh -= 0.02 * np.abs(cand / pitch - 1)          # ties: stay near the guess
+            pitch = float(cand[int(np.argmax(coh))])
+        off = cls._phase(v, pitch)
+        for _ in range(2):
+            k = np.round((v - off) / pitch)
+            if len(np.unique(k)) < 2:
+                break
+            slope, icpt = np.polyfit(k, v, 1)
+            if not 0.9 * pitch < slope < 1.1 * pitch:
+                break
+            pitch, off = float(slope), float(icpt)
+        return float(off % pitch), float(pitch)
+
+    def board_lattice(self, img):
+        """Find the table lattice from the tiles on it: tile size, then the common offset.
+        Returns (ox, oy, px, py, tile_w, tile_h, rows, cols, dragging) in area pixels or None."""
+        H, W = img.shape[:2]
+        x0, y0, x1, y1 = self._px(self.p.board, W, H)
+        face = ndimage.binary_fill_holes(self._face_mask(img[y0:y1, x0:x1]))
+        m = ndimage.binary_opening(face, iterations=2)
+        lab, _ = ndimage.label(m)
+        comps = []
+        for sl in ndimage.find_objects(lab):
+            if sl is None:
+                continue
+            h, w = sl[0].stop - sl[0].start, sl[1].stop - sl[1].start
+            if h >= 0.05 * H and w >= 0.5 * self.p.tile_ratio * h:
+                comps.append((sl[0].start, sl[1].start, h, w))
+        if not comps:
+            return None
+        th = float(np.median([c[2] for c in comps]))
+        tw = self.p.tile_ratio * th
+        px_, py_ = self.p.lattice_ratio[0] * th, self.p.lattice_ratio[1] * th
+        lefts, tops = [], []
+        for top, left, h, w in comps:
+            if abs(h - th) > 0.15 * th:
+                continue                     # a tile being dragged (or two touching rows)
+            n = max(1, int(round((w + px_ - tw) / px_)))
+            # measured edges only: the first tile's left, and the last tile's left from the right end
+            lefts += [left] if n == 1 else [left, left + w - tw]
+            tops += [top] if n == 1 else [top, top]
+        if not lefts:
+            return None
+        ox, px_ = self._fit_lattice(lefts, px_)
+        oy, py_ = self._fit_lattice(tops, py_)
+        dragging = any(abs(h - th) > 0.15 * th or
+                       abs(((top - oy + py_ / 2) % py_) - py_ / 2) > 0.12 * py_ or
+                       abs(((left - ox + px_ / 2) % px_) - px_ / 2) > 0.15 * px_
+                       for top, left, h, w in comps)
+        cols = int((x1 - x0 - tw - ox) // px_) + 1
+        rows = int((y1 - y0 - th - oy) // py_) + 1
+        return ox, oy, px_, py_, tw, th, rows, cols, dragging
+
+    def rack_lattice(self, img):
+        """The rack keeps its tile size but grows wider: fit the column offset to the tiles."""
+        H, W = img.shape[:2]
+        x0, y0, x1, y1 = self._px(self.p.rack_area or self.p.rack, W, H)
+        rows = self.p.rack_grid[0]
+        pitch = self.p.rack_pitch * W
+        tw = 0.97 * pitch
+        rh = (y1 - y0) / rows
+        face = ndimage.binary_fill_holes(self._face_mask(img[y0:y1, x0:x1]))
+        pa, pb = self.p.presence_band
+        lefts = []
+        for r in range(rows):
+            band = face[int(r * rh + pa * rh):int(r * rh + pb * rh)]
+            on = np.concatenate([[False], band.mean(axis=0) > 0.5, [False]])
+            edges = np.flatnonzero(on[1:] != on[:-1])
+            for a, b in zip(edges[::2], edges[1::2]):
+                n = int(round((b - a + pitch - tw) / pitch))
+                lefts += [a + i * pitch for i in range(n)]
+        if not lefts:
+            return None
+        ox = self._phase(lefts, pitch)
+        cols = int((x1 - x0 - tw - ox) // pitch) + 1
+        return ox, 0.0, pitch, rh, tw, rh, rows, cols, False
+
+    def locate(self, img, area: str):
+        """Tiles of the table or the rack: [(box in screen pixels, cell)], (rows, cols), dragging."""
+        H, W = img.shape[:2]
+        if self.p.detect != "lattice":
+            box, grid = (self.p.board, self.p.board_grid) if area == "board" else (self.p.rack, self.p.rack_grid)
+            return [(b, self._cell(b, box, grid, W, H)) for b in self.find_tiles(img, box, grid)], grid, False
+        box = self.p.board if area == "board" else (self.p.rack_area or self.p.rack)
+        x0, y0, _, _ = self._px(box, W, H)
+        lat = self.board_lattice(img) if area == "board" else self.rack_lattice(img)
+        if area == "board" and lat is None:
+            lat = getattr(self, "_last_board", None)   # empty table: keep the last lattice
+            if lat is None:
+                return [], self.p.board_grid, False
+            return [], (lat[6], lat[7]), False
+        if lat is None:
+            return [], self.p.rack_grid, False
+        ox, oy, px_, py_, tw, th, rows, cols, dragging = lat
+        face = ndimage.binary_fill_holes(self._face_mask(img[y0:y0 + int(oy + rows * py_ + th),
+                                                           x0:x0 + int(ox + cols * px_ + tw)]))
+        if area == "rack":
+            # whole row bands; the bottom row may cover the foot of the top row.
+            # Columns are counted from the left edge of the usual (narrowest) rack, so a rack
+            # that has grown wider gets negative columns on the left.
+            rx0 = self._px(self.p.rack, W, H)[0] - x0
+            found = []
+            for r in range(rows):
+                f = face[int(r * py_):int((r + 1) * py_)]
+                for b, _ in self._scan(f, ox, 0, px_, py_, cols, 1, tw, py_):
+                    c = int(np.floor(((b[0] + b[2]) / 2 - rx0) / px_))
+                    found.append(((b[0], b[1] + int(r * py_), b[2], b[3] + int(r * py_)), (r, c)))
+        else:
+            found = self._scan(face, ox, oy, px_, py_, cols, rows, tw, th)
+            if not dragging and len(found) >= 3:
+                self._last_board = lat                 # a settled table (not the deal animation)
+        return ([((b[0] + x0, b[1] + y0, b[2] + x0, b[3] + y0), cell) for b, cell in found],
+                (rows, cols), dragging)
+
     def _cell(self, box_px, area_box, grid, W, H) -> Cell:
         x0, y0, x1, y1 = self._px(area_box, W, H)
         rows, cols = grid
@@ -294,16 +454,16 @@ class Recognizer:
         r = int((cy - y0) / ((y1 - y0) / rows))
         return min(max(r, 0), rows - 1), min(max(c, 0), cols - 1)
 
-    def _read_tiles(self, img, area_box, grid) -> list[TileRead]:
-        H, W = img.shape[:2]
+    def _read_tiles(self, img, area: str):
+        located, grid, dragging = self.locate(img, area)
         reads = []
-        for bx in self.find_tiles(img, area_box, grid):
+        for bx, cell in located:
             crop = img[bx[1]:bx[3], bx[0]:bx[2]]
             cands = self.classify(crop)
             if not cands:
                 continue
-            reads.append(TileRead(cands[0][0], bx, cands, self._cell(bx, area_box, grid, W, H)))
-        return reads
+            reads.append(TileRead(cands[0][0], bx, cands, cell))
+        return reads, grid, dragging
 
     def _frac_close(self, img, box, rgb, tol=60) -> float:
         H, W = img.shape[:2]
@@ -337,7 +497,7 @@ class Recognizer:
         rgb = self.p.count_rgb if rgb is None else rgb
         w = 255.0 - np.abs(reg - np.array(rgb, np.int16)).max(axis=2)
         bg, peak = float(np.median(w)), float(np.percentile(w, 99.7))
-        if peak - bg < 60:
+        if peak - bg < 60 or peak < 155:     # nothing of the digit colour here (e.g. a green button)
             return []
         soft = np.clip((w - bg) / (peak - bg), 0, 1).astype(np.float32)
         m = soft >= 0.5
@@ -379,9 +539,10 @@ class Recognizer:
         if self.t.digits is None:
             return None
         glyphs = self.count_glyphs(img, box or self.count_box(panel))
-        if not glyphs:
+        if not glyphs or len(glyphs) > 3:
             return None
-        return int("".join(str(self.t.digit(g)) for g in glyphs))
+        n = int("".join(str(self.t.digit(g)) for g in glyphs))
+        return n if n <= 2 * NUM_TYPES else None      # a counter mid-animation, not a number
 
     def ring_fraction(self, img, avatar) -> float:
         """Share of the sampled ring arc around an avatar that is not plain background."""
@@ -421,9 +582,8 @@ class Recognizer:
         warnings = []
         if abs(W / H - self.p.aspect) > 0.05 * self.p.aspect:
             warnings.append(f"화면 비율 {W / H:.2f}이 프로필({self.p.aspect:.2f})과 다릅니다")
-        board_tiles = self._read_tiles(img, self.p.board, self.p.board_grid)
-        rack_tiles = self._read_tiles(img, self.p.rack, self.p.rack_grid)
-        rows, cols = self.p.board_grid
+        board_tiles, (rows, cols), dragging = self._read_tiles(img, "board")
+        rack_tiles, _, _ = self._read_tiles(img, "rack")
         board = Board(rows, cols)
         for tr in board_tiles:
             if tr.cell in board.cells:
@@ -442,9 +602,12 @@ class Recognizer:
         else:
             timer = self._timer(img)
         pool = self._count(img, None, self.p.pool) if self.p.pool is not None else None
-        if pool is not None and all(x is not None for x in sizes):
+        known = [x for x in sizes if x is not None]
+        if pool is not None and len(known) >= 2 and not dragging:
             # every tile is on the table, on a rack or in the pool: a cheap sanity check of the read
-            total = sum(board.counts()) + sum(sizes) + pool
+            # (seats without a number are empty seats in a smaller game)
+            total = sum(board.counts()) + sum(known) + pool
             if total != 2 * NUM_TYPES:   # two copies of every tile type, jokers included
-                warnings.append(f"타일 수가 맞지 않음: 판 {sum(board.counts())} + 손패 {sum(sizes)} + 더미 {pool} = {total}")
-        return ScreenRead(board, rack, board_tiles, rack_tiles, active, timer, sizes, warnings, seconds, pool)
+                warnings.append(f"타일 수가 맞지 않음: 판 {sum(board.counts())} + 손패 {sum(known)} + 더미 {pool} = {total}")
+        return ScreenRead(board, rack, board_tiles, rack_tiles, active, timer, sizes, warnings, seconds, pool,
+                          dragging)

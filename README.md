@@ -98,11 +98,16 @@ greedy를 65% 이깁니다. 그래서 이제는 스타일이 다른 여러 상�
   **공식 앱 실제 스크린샷**: 격자 칸 검사로 타일을 찾고, 아바타 고리로 차례, 아바타 위 숫자로 남은 초를 읽는다.
   같은 타일을 빼고 읽는 시험에서 285개 중 282개(틀린 3개는 한 장뿐인 조커), 판·내 패·차례·남은 초·장수 전체 읽기는
   해상도 819~2340px에서 모두 정확.
+  **실제 게임 녹화**(2인, 앱 컴퓨터 상대)를 라이브처럼 다시 돌려 검증: 게임마다 다른 판 확대 비율을 화면에서 맞추고,
+  스크린샷에 없던 숫자는 규칙(판 + 손패 + 더미 = 106, 초는 1초에 1씩 감소)으로 스스로 이름표를 붙여 배웠다.
+  29차례 모두 손패·판 장수가 맞게 기록됨 ([docs/COACH.md 4.2](docs/COACH.md)).
 
 ```bash
 pip install -e ".[coach]"
 python scripts/coach_demo.py --seed 3 --my-turns 4 --deviate --out runs/coach_demo   # 폰 없이 합성 화면으로 전체 흐름
-python scripts/coach_live.py --profile profiles/rummikub_app_2340x1080.json --players 4 --turn-seconds 30   # 공식 앱 (scrcpy 미러링)
+python scripts/coach_live.py --profile profiles/rummikub_app_2340x1080.json --players 4 --turn-seconds 30 \
+    --turns runs/turns.jsonl                                                          # 공식 앱 (scrcpy 미러링) + 차례 기록
+python scripts/coach_replay.py --frames frames --fps 4 --players 2 --turn-seconds 60   # 화면 녹화를 라이브처럼 다시 돌리기
 ```
 
 ## 빠른 시작

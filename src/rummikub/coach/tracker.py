@@ -76,7 +76,7 @@ class StepTracker:
         rest = [g - t for g, t in zip(self.goal, table)]
         if min(rest) < 0 or any(r > k for r, k in zip(rest, rack)):
             return Update("off_plan", None, self.i, len(self.plan.steps),
-                          "추천과 다른 타일이 테이블에 있어요. 지금 상태로 새로 추천할게요")
+                          "추천과 다른 타일을 내셨네요. 이번 차례 안내는 여기서 멈출게요")
         plan = make_plan(board, rack, rest, melded=self.melded, frozen=self.frozen)
         if plan is None:
             return Update("off_plan", None, self.i, len(self.plan.steps),

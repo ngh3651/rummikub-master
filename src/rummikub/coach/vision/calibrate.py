@@ -14,7 +14,7 @@ from typing import Iterable, Optional, Sequence
 
 import numpy as np
 
-from ...tiles import JOKER, value_of
+from ...tiles import JOKER, NUM_TYPES, value_of
 from .profile import SYNTHETIC, ScreenProfile
 from .recognize import GLYPH, GLYPH_W, Recognizer, Templates
 
@@ -42,8 +42,8 @@ def examples_from_rack(img: np.ndarray, rack_labels: Sequence[int], profile: Scr
                        base: Optional[Templates] = None) -> list[tuple[str, np.ndarray]]:
     """Pair the rack tiles found on a screenshot (reading order) with typed labels."""
     rec = Recognizer(profile, base or Templates(["1"], np.zeros((1, GLYPH * GLYPH_W))))
-    boxes = rec.find_tiles(np.asarray(img)[:, :, :3], profile.rack, profile.rack_grid)
-    boxes.sort(key=lambda b: (round((b[1] + b[3]) / 2 / max(1, b[3] - b[1])), b[0]))
+    located, _, _ = rec.locate(np.asarray(img)[:, :, :3], "rack")
+    boxes = [b for b, _ in sorted(located, key=lambda bc: bc[1])]    # reading order: (row, col)
     if len(boxes) != len(rack_labels):
         raise ValueError(f"found {len(boxes)} rack tiles but {len(rack_labels)} labels were given")
     out = []
@@ -136,9 +136,10 @@ def examples_from_shot(img: np.ndarray, entry: dict, profile: ScreenProfile, sca
         H, W = a.shape[:2]
         rec = Recognizer(profile, Templates(["1"], np.zeros((1, GLYPH * GLYPH_W))))
         seen = set()
-        for key, area, grid in (("board", profile.board, profile.board_grid), ("rack", profile.rack, profile.rack_grid)):
-            for b in rec.find_tiles(a, area, grid):
-                cell = (key,) + rec._cell(b, area, grid, W, H)
+        for key in ("board", "rack"):
+            located, _, _ = rec.locate(a, key)
+            for b, c in located:
+                cell = (key,) + c
                 if cell not in want:
                     problems.append(f"x{scale}: tile found at unlabelled {cell}")
                     continue
@@ -186,7 +187,7 @@ def font_digits(font_path: str, sizes=(14, 20, 28, 40), missing: Optional[Iterab
 
 
 def templates_from_shots(shots, profile: ScreenProfile, count_font: Optional[str] = None,
-                         timer_font: Optional[str] = None):
+                         timer_font: Optional[str] = None, extra_counts=(), extra_timer=()):
     """Templates for a real app from labelled screenshots ``[(img, entry), ...]``.
 
     Digits that never appeared on a screenshot are filled in from a similar system font
@@ -202,8 +203,9 @@ def templates_from_shots(shots, profile: ScreenProfile, count_font: Optional[str
         problems += p
     report = {"tiles": len(tiles), "count_digits": len(counts), "timer_digits": len(timer), "problems": problems}
     tiles = [(lab, g) for lab, g, _ in tiles]
-    counts = [(d, g) for d, g, _ in counts]
-    timer = [(d, g) for d, g, _ in timer]
+    counts = [(e[0], e[1]) for e in list(counts) + list(extra_counts)]
+    timer = [(e[0], e[1]) for e in list(timer) + list(extra_timer)]
+    report["count_digits"], report["timer_digits"] = len(counts), len(timer)
     for name, bank, font in (("count", counts, count_font), ("timer", timer, timer_font)):
         miss = sorted(set(range(10)) - {d for d, _ in bank})
         report[f"{name}_missing"] = miss
@@ -217,3 +219,109 @@ def templates_from_shots(shots, profile: ScreenProfile, count_font: Optional[str
     report["tile_labels_missing"] = sorted((set(str(v) for v in range(1, 14)) | {"J"}) - set(t.labels),
                                            key=lambda x: (len(x), x))
     return t, report
+
+
+# ---------------------------------------------------------------------------- self-labelled digits
+
+def _clean_by_class(examples, min_corr: float = 0.85):
+    """Drop examples that do not look like the rest of their class (a wrong label) or that
+    look more like another class. ``examples``: (digit, glyph)."""
+    if not examples:
+        return []
+    labels = np.array([e[0] for e in examples])
+    G = np.stack([e[1].ravel() for e in examples])
+    means = {}
+    for d in np.unique(labels):
+        m = G[labels == d].mean(axis=0)
+        for _ in range(2):                       # re-centre on the agreeing majority
+            c = G[labels == d] @ (m / np.linalg.norm(m))
+            if (c >= min_corr).any():
+                m = G[labels == d][c >= min_corr].mean(axis=0)
+        means[int(d)] = m / np.linalg.norm(m)
+    keys = sorted(means)
+    M = np.stack([means[k] for k in keys])
+    keep = []
+    for e, row in zip(examples, G @ M.T):
+        own = row[keys.index(int(e[0]))]
+        if own >= min_corr and own >= row.max() - 1e-9:
+            keep.append(e)
+    return keep
+
+
+def digits_from_frames(frames, profile: ScreenProfile, templates: Templates):
+    """Digit examples from a screen recording, labelled by the rules of the game instead of by hand.
+
+    * pool: every tile is on the table, on a rack or in the pool, so pool = 106 - table - racks
+      (frames where nothing is being dragged and at least two rack sizes were read);
+    * seconds: within one turn the number counts down by one per second from the turn limit;
+      the start time is fitted to the readings, so a few misread frames do not matter.
+
+    ``frames``: iterable of (seconds since start, image). Returns ``(count_examples,
+    timer_examples, report)`` with examples ``(digit, glyph, id)`` (``id`` = which number at which
+    place, the same on every frame that shows it); examples that disagree with the rest of their
+    digit are dropped.
+    """
+    rec = Recognizer(profile, templates)
+    rows = []
+    for t, img in frames:
+        img = np.asarray(img)[:, :, :3]
+        H, W = img.shape[:2]
+        r = rec.read(img)
+        tim = []
+        if r.active is not None and profile.timer_mode == "avatar" and r.active < len(profile.avatars):
+            cx, cy, rr = profile.avatars[r.active]
+            cx, cy, rr = cx * W, cy * H, rr * H
+            tim = rec.count_glyphs(img, ((cx - 0.6 * rr) / W, (cy - 0.45 * rr) / H, (cx + 0.6 * rr) / W,
+                                         (cy + 0.45 * rr) / H), profile.timer_rgb)
+        pool = rec.count_glyphs(img, profile.pool) if profile.pool is not None else []
+        rows.append((t, r, pool, tim))
+    total = 2 * NUM_TYPES            # 106: two copies of every tile type, jokers included
+    labels = []
+    for t, r, pool, _ in rows:
+        # my rack is read twice, tile by tile and from my counter. While a drawn tile flies in
+        # (or the deal runs) the two differ, and so would the label: skip those frames.
+        mine = int(sum(r.rack))
+        sizes = [mine] + [s for s in r.hand_sizes[1:] if s is not None]
+        lab = total - sum(r.board.counts()) - sum(sizes)
+        ok = (r.pool_size is not None and not r.dragging and len(sizes) >= 2 and 0 <= lab <= total
+              and r.hand_sizes and r.hand_sizes[0] in (None, mine))
+        labels.append(lab if ok and len(pool) == len(str(lab)) else None)
+    counts = []
+    for i, (t, r, pool, _) in enumerate(rows):
+        # counters update a moment apart: a label must hold on a neighbouring frame too
+        lab = labels[i]
+        if lab is None or lab not in (labels[i - 1] if i else None, labels[i + 1] if i + 1 < len(rows) else None):
+            continue
+        counts += [(int(ch), g, ("pool", lab, k)) for k, (ch, g) in enumerate(zip(str(lab), pool))]
+    timer = []
+    segs: list[list] = []
+    for row in rows:
+        if not segs or row[1].active != segs[-1][0][1].active:
+            segs.append([row])
+        else:
+            segs[-1].append(row)
+    for seg in segs:
+        if seg[0][1].active is None or len(seg) < 3:
+            continue
+        reads = [(t, r.timer_seconds) for t, r, _, _ in seg if r.timer_seconds is not None]
+        if not reads:
+            continue
+        best = None
+        for start in sorted({s for _, s in reads} | {30, 60, 90, 120}):
+            for t0 in np.arange(seg[0][0] - 1.5, seg[0][0] + 0.01, 0.05):
+                score = sum(1 for t, s in reads if s == start - int(np.floor(t - t0)))
+                if best is None or score > best[0]:
+                    best = (score, start, t0)
+        score, start, t0 = best
+        if score < 0.5 * len(reads):
+            continue
+        for t, _, _, tim in seg:
+            lab = start - int(np.floor(t - t0))
+            if lab >= 0 and len(tim) == len(str(lab)):
+                timer += [(int(ch), g, ("timer", seg[0][1].active, lab, i))
+                          for i, (ch, g) in enumerate(zip(str(lab), tim))]
+    c_keep, t_keep = _clean_by_class(counts), _clean_by_class(timer)
+    report = {"frames": len(rows), "count_labelled": len(counts), "count_kept": len(c_keep),
+              "timer_labelled": len(timer), "timer_kept": len(t_keep),
+              "count_digits": sorted({e[0] for e in c_keep}), "timer_digits": sorted({e[0] for e in t_keep})}
+    return c_keep, t_keep, report

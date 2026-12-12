@@ -100,7 +100,7 @@
     255
   ],
   "templates": "rummikub_app_templates.npz",
-  "detect": "grid",
+  "detect": "lattice",
   "face_mode": "neutral",
   "face_min_brightness": 140,
   "face_max_sat": 40,
@@ -159,5 +159,17 @@
     0.94017,
     0.94907
   ],
-  "notes": "Official Rummikub app (Kinkajoo), Android, landscape, 4 players, measured on 2340x1080 screenshots (2026-12-12). Seats: 0 = me (bottom-left avatar), then the other avatars top to bottom = turn order. Board lattice 6 rows; 18 columns seen, 1 assumed on each side (unverified). Rack 2x10 (more tiles unverified). Turn = light ring around the avatar; seconds left = white number on that avatar."
+  "lattice_ratio": [
+    0.7311,
+    1.1123
+  ],
+  "tile_ratio": 0.7,
+  "rack_area": [
+    0.19103,
+    0.74074,
+    0.80726,
+    0.99815
+  ],
+  "rack_pitch": 0.044017,
+  "notes": "Official Rummikub app (Kinkajoo), Android, landscape, measured on 2340x1080 screenshots and a screen recording (2026-12-12). Seats: 0 = me (bottom-left avatar), then the other avatars top to bottom = turn order (2-player games use the top avatar). The table zooms (4 players / 64 tiles: tile 114 px high; 2 players: 141 px), so its lattice is fitted on every frame; the rack keeps its tile size but grows wider (10, 11, ... columns, centred). Turn = light ring around the avatar; seconds left = white number on that avatar; the pool count is hidden (check/undo buttons) once you move tiles on your turn."
 }

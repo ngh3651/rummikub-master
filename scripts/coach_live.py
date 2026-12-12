@@ -8,7 +8,12 @@ The official app's profile and templates ship in ``profiles/`` (made from the us
 screenshots with ``scripts/coach_real_app.py``); another phone or app needs its own.
 
 ``--source region --region LEFT,TOP,WIDTH,HEIGHT`` reads the scrcpy window from the PC
-screen instead (``pip install mss``), which is faster than adb screencap.
+screen instead (``pip install mss``), which is faster than adb screencap. Keep ``--fps`` at
+4 or more: the computer players often draw in under half a second.
+
+``--turns games/2026-12-12.jsonl`` keeps one JSON line per turn (every seat: rack size and
+table size before/after, drew or played, tiles left in the pool), the same as
+``scripts/coach_replay.py`` writes for a recording.
 
 Use it in practice games against the computer (or to review), not to get secret help
 in games against friends.
@@ -17,6 +22,7 @@ in games against friends.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 import time
@@ -44,6 +50,7 @@ def main() -> None:
     ap.add_argument("--source", choices=["adb", "region"], default="adb")
     ap.add_argument("--region", help="LEFT,TOP,WIDTH,HEIGHT of the scrcpy window")
     ap.add_argument("--fps", type=float, default=4)
+    ap.add_argument("--turns", help="keep one JSON line per turn in this file")
     args = ap.parse_args()
 
     with open(args.profile, encoding="utf-8") as f:
@@ -60,11 +67,28 @@ def main() -> None:
         src = ScreenRegion(*[int(x) for x in args.region.split(",")])
     print("코치 시작 (Ctrl+C로 종료)")
     period = 1.0 / args.fps
-    while True:
-        t0 = time.time()
-        for msg in coach.feed(src.grab()):
-            print(time.strftime("%H:%M:%S"), msg)
-        time.sleep(max(0.0, period - (time.time() - t0)))
+    saved = 0
+    try:
+        while True:
+            t0 = time.time()
+            for msg in coach.feed(src.grab()):
+                print(time.strftime("%H:%M:%S"), msg)
+            if args.turns and len(coach.turns) != saved:
+                saved = len(coach.turns)
+                save_turns(args.turns, coach.turns)
+            time.sleep(max(0.0, period - (time.time() - t0)))
+    except KeyboardInterrupt:
+        if args.turns:
+            save_turns(args.turns, coach.turns)
+            print(f"차례 기록 {len(coach.turns)}개를 {args.turns}에 저장했어요")
+
+
+def save_turns(path: str, turns: list) -> None:
+    """The whole log each time (a record is completed only when its seat's next turn starts)."""
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        for r in turns:
+            f.write(json.dumps(r, ensure_ascii=False) + "\n")
 
 
 if __name__ == "__main__":
