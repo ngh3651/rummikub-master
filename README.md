@@ -83,12 +83,15 @@ with the end goal of a real-time coach that reads the phone game screen.
 * **끌기 횟수가 가장 적은 재배치**: 같은 타일을 내는 배치 중 사람이 가장 적게 끌어도 되는 배치를 정수계획법(HiGHS)으로
   고른다. 런을 한 장 빼서 둘로 쪼개기, 조커 자리 바꾸기, 격자 칸·여백까지 반영. 국면당 중앙값 0.01초.
 * **시간 인식**: 후보마다 AI 승률과 예상 소요 시간을 같이 계산해, 남은 시간 안에 끝나기 어려우면 간단한 수를 같이 보여 준다.
-* **화면 인식**: 템플릿 매칭 + 규칙 교정(세트 유효성, 타일당 2장). 망가뜨린 합성 화면 4,124타일에서 99.85%,
-  차례·타이머·상대 장수 포함 한 장에 약 50ms. 실제 앱은 사용자 스크린샷으로 프로필을 만들면 붙는다.
+* **화면 인식**: 템플릿 매칭 + 규칙 교정(세트 유효성, 타일당 2장). 망가뜨린 합성 화면 4,124타일에서 99.85%.
+  **공식 앱 실제 스크린샷**: 격자 칸 검사로 타일을 찾고, 아바타 고리로 차례, 아바타 위 숫자로 남은 초를 읽는다.
+  같은 타일을 빼고 읽는 시험에서 285개 중 282개(틀린 3개는 한 장뿐인 조커), 판·내 패·차례·남은 초·장수 전체 읽기는
+  해상도 819~2340px에서 모두 정확.
 
 ```bash
 pip install -e ".[coach]"
 python scripts/coach_demo.py --seed 3 --my-turns 4 --deviate --out runs/coach_demo   # 폰 없이 합성 화면으로 전체 흐름
+python scripts/coach_live.py --profile profiles/rummikub_app_2340x1080.json --players 4 --turn-seconds 30   # 공식 앱 (scrcpy 미러링)
 ```
 
 ## 빠른 시작
@@ -139,6 +142,7 @@ rust/          같은 솔버의 Rust 이식 (PyO3, maturin)
 tests/         브루트포스 대조, 규칙 테스트, Python↔Rust 대조
 models/        학습된 가중치
 web/           브라우저 베타 (UI, Pyodide 워커, solver-wasm = Rust 솔버 → WebAssembly)
+profiles/      공식 앱 화면 프로필(JSON)과 글자 템플릿 (사용자 스크린샷으로 보정)
 docs/          로드맵, 코치 설계(COACH.md)
 ```
 

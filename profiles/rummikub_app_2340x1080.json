@@ -1,0 +1,163 @@
+{
+  "name": "rummikub_app_landscape_2340x1080",
+  "aspect": 2.1667,
+  "board": [
+    0.14827,
+    0.03204,
+    0.86066,
+    0.73648
+  ],
+  "board_grid": [
+    6,
+    20
+  ],
+  "rack": [
+    0.27944,
+    0.74074,
+    0.71876,
+    0.99815
+  ],
+  "rack_grid": [
+    2,
+    10
+  ],
+  "tile_aspect": 0.7,
+  "face_rgb": [
+    208,
+    204,
+    193
+  ],
+  "face_tol": 40,
+  "ink": {
+    "K": [
+      9,
+      9,
+      9
+    ],
+    "R": [
+      185,
+      25,
+      27
+    ],
+    "B": [
+      26,
+      74,
+      238
+    ],
+    "Y": [
+      232,
+      135,
+      65
+    ]
+  },
+  "panels": [
+    [
+      0.04615,
+      0.94444,
+      0.13889,
+      0.98889
+    ],
+    [
+      0.04615,
+      0.18981,
+      0.13889,
+      0.23611
+    ],
+    [
+      0.04615,
+      0.41667,
+      0.13889,
+      0.46296
+    ],
+    [
+      0.04615,
+      0.64167,
+      0.13889,
+      0.68704
+    ]
+  ],
+  "highlight_rgb": [
+    255,
+    215,
+    0
+  ],
+  "highlight_min_frac": 0.04,
+  "count_rgb": [
+    255,
+    255,
+    255
+  ],
+  "count_area": [
+    0.795,
+    0.1,
+    1.0,
+    0.9
+  ],
+  "timer": null,
+  "timer_rgb": [
+    255,
+    255,
+    255
+  ],
+  "templates": "rummikub_app_templates.npz",
+  "detect": "grid",
+  "face_mode": "neutral",
+  "face_min_brightness": 140,
+  "face_max_sat": 40,
+  "ink_min_sat": 80,
+  "ink_max_brightness": 110,
+  "glyph_band": [
+    0.0,
+    0.72
+  ],
+  "presence_band": [
+    0.62,
+    0.8
+  ],
+  "turn_mode": "ring",
+  "avatars": [
+    [
+      0.09231,
+      0.87315,
+      0.07778
+    ],
+    [
+      0.09231,
+      0.11759,
+      0.07778
+    ],
+    [
+      0.09231,
+      0.34444,
+      0.07778
+    ],
+    [
+      0.09231,
+      0.56944,
+      0.07778
+    ]
+  ],
+  "ring_band": [
+    1.09,
+    1.27
+  ],
+  "ring_angles": [
+    100.0,
+    230.0
+  ],
+  "ring_bg_rgb": [
+    15,
+    45,
+    100
+  ],
+  "ring_bg_tol": 35,
+  "ring_min_frac": 0.5,
+  "timer_mode": "avatar",
+  "pool": [
+    0.90171,
+    0.89352,
+    0.94017,
+    0.94907
+  ],
+  "notes": "Official Rummikub app (Kinkajoo), Android, landscape, 4 players, measured on 2340x1080 screenshots (2026-12-12). Seats: 0 = me (bottom-left avatar), then the other avatars top to bottom = turn order. Board lattice 6 rows; 18 columns seen, 1 assumed on each side (unverified). Rack 2x10 (more tiles unverified). Turn = light ring around the avatar; seconds left = white number on that avatar."
+}

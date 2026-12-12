@@ -77,7 +77,10 @@ def test_templates_and_profile_roundtrip(tmp_path, rec):
     path = str(tmp_path / "t.npz")
     t.save(path)
     t2 = Templates.load(path)
-    assert t2.labels == t.labels and np.allclose(t2.glyphs, t.glyphs)
+    assert t2.labels == t.labels
+    # stored as 8-bit: every glyph comes back almost exactly (correlation with itself ~1)
+    assert np.allclose(t2.glyphs, t.glyphs, atol=2e-3)
+    assert (np.einsum("ij,ij->i", t2.glyphs, t.glyphs) > 0.9995).all()
     assert t2.digit_labels == t.digit_labels
     p2 = ScreenProfile.from_json(SYNTHETIC.to_json())
     assert p2 == SYNTHETIC
