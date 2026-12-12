@@ -219,17 +219,21 @@ def _place_targets(board: Board, current: list[TableSet], targets: list[TargetSe
 
 
 def _free_spot(board: Board, grid: _Grid, n: int) -> Optional[Cell]:
-    """Prefer a spot that is empty right now (no waiting for tiles to leave)."""
-    fallback = None
+    """Prefer a spot that is empty right now (no waiting for tiles to leave) and that
+    keeps off the outermost columns (half hidden or out of reach on some screens)."""
+    best, best_key = None, None
     for r in range(board.rows):
         for s in range(board.cols - n + 1):
             if not grid.fits(r, s, n):
                 continue
-            if all(board.is_free((r, c)) for c in range(s - 1, s + n + 1) if 0 <= c < board.cols):
-                return (r, s)
-            if fallback is None:
-                fallback = (r, s)
-    return fallback
+            empty_now = all(board.is_free((r, c)) for c in range(s - 1, s + n + 1) if 0 <= c < board.cols)
+            edge = s == 0 or s + n == board.cols
+            key = (not empty_now, edge)
+            if best_key is None or key < best_key:
+                best, best_key = (r, s), key
+                if key == (False, False):
+                    return best
+    return best
 
 
 # ---------------------------------------------------------------------------- moves

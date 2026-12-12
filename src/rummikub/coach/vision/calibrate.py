@@ -92,3 +92,128 @@ def synthetic_templates(profile: ScreenProfile = SYNTHETIC) -> Templates:
     t = templates_from_examples(examples, digits)
     _SYNTH_CACHE[profile.name] = t
     return t
+
+
+# ---------------------------------------------------------------------------- real screenshots
+
+def shot_cells(entry: dict) -> dict[tuple[str, int, int], int]:
+    """Labelled tiles of one screenshot: ``{("rack"|"board", row, col): tile}``.
+
+    ``entry["rack"]`` maps a rack row to the tiles from its first cell on;
+    ``entry["board"]`` maps a board row to ``{first col: tiles}`` (one entry per set).
+    """
+    from ...tiles import parse_tiles
+
+    out = {}
+    for r, s in entry.get("rack", {}).items():
+        for c, t in enumerate(parse_tiles(s)):
+            out[("rack", int(r), c)] = t
+    for r, sets in entry.get("board", {}).items():
+        for c0, s in sets.items():
+            for i, t in enumerate(parse_tiles(s)):
+                out[("board", int(r), int(c0) + i)] = t
+    return out
+
+
+def examples_from_shot(img: np.ndarray, entry: dict, profile: ScreenProfile, scales=(1.0, 0.6, 0.4)):
+    """Glyph examples from one labelled screenshot, also at lower capture resolutions.
+
+    Returns ``(tiles, counts, timer, problems)``: tile examples ``(label, glyph, id)``,
+    rack-size / pool digits ``(digit, glyph, id)``, seconds digits ``(digit, glyph, id)``
+    and a list of things that did not line up with the labels. ``id`` names what was
+    seen (place and label), so a leave-one-out test can drop every copy of one tile,
+    including the same tile on another screenshot and the downscaled copies.
+    """
+    from PIL import Image
+
+    want = shot_cells(entry)
+    tiles, counts, timer, problems = [], [], [], []
+    base = Image.fromarray(np.asarray(img)[:, :, :3])
+    for scale in scales:
+        im = base if scale == 1.0 else base.resize((round(base.width * scale), round(base.height * scale)),
+                                                   Image.BILINEAR)
+        a = np.asarray(im)
+        H, W = a.shape[:2]
+        rec = Recognizer(profile, Templates(["1"], np.zeros((1, GLYPH * GLYPH_W))))
+        seen = set()
+        for key, area, grid in (("board", profile.board, profile.board_grid), ("rack", profile.rack, profile.rack_grid)):
+            for b in rec.find_tiles(a, area, grid):
+                cell = (key,) + rec._cell(b, area, grid, W, H)
+                if cell not in want:
+                    problems.append(f"x{scale}: tile found at unlabelled {cell}")
+                    continue
+                seen.add(cell)
+                g, _ = rec.glyph_of(a[b[1]:b[3], b[0]:b[2]])
+                if g is not None:
+                    tiles.append((_label(want[cell]), g, cell + (want[cell],)))
+        problems += [f"x{scale}: labelled {c} not found" for c in sorted(set(want) - seen)]
+        numbers = [(rec.count_box(pb), n, False, f"seat{i}")
+                   for i, (pb, n) in enumerate(zip(profile.panels, entry.get("hand_sizes", [])))]
+        if profile.pool is not None and entry.get("pool") is not None:
+            numbers.append((profile.pool, entry["pool"], False, "pool"))
+        seat = entry.get("active")
+        if profile.timer_mode == "avatar" and seat is not None and entry.get("seconds") is not None:
+            cx, cy, r = profile.avatars[seat]
+            cx, cy, r = cx * W, cy * H, r * H
+            numbers.append((((cx - 0.6 * r) / W, (cy - 0.45 * r) / H, (cx + 0.6 * r) / W, (cy + 0.45 * r) / H),
+                            entry["seconds"], True, f"timer{seat}"))
+        for box, n, is_timer, where in numbers:
+            gl = rec.count_glyphs(a, box, profile.timer_rgb if is_timer else None)
+            if len(gl) != len(str(n)):
+                problems.append(f"x{scale}: {len(gl)} digits found for {n}")
+                continue
+            (timer if is_timer else counts).extend(
+                (int(ch), g, (where, i, n)) for i, (ch, g) in enumerate(zip(str(n), gl)))
+    return tiles, counts, timer, problems
+
+
+def font_digits(font_path: str, sizes=(14, 20, 28, 40), missing: Optional[Iterable[int]] = None):
+    """Digits drawn with a system font: a stand-in for digits not seen on a screenshot yet."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    from .recognize import _normalise
+
+    out = []
+    for d in (range(10) if missing is None else missing):
+        for px in sizes:
+            font = ImageFont.truetype(font_path, px)
+            im = Image.new("L", (2 * px, 2 * px), 0)
+            ImageDraw.Draw(im).text((px, px), str(d), fill=255, font=font, anchor="mm")
+            g = _normalise(np.asarray(im, dtype=np.float32) / 255.0)
+            if g is not None:
+                out.append((d, g))
+    return out
+
+
+def templates_from_shots(shots, profile: ScreenProfile, count_font: Optional[str] = None,
+                         timer_font: Optional[str] = None):
+    """Templates for a real app from labelled screenshots ``[(img, entry), ...]``.
+
+    Digits that never appeared on a screenshot are filled in from a similar system font
+    (only those digits, so real examples decide everything else). Returns
+    ``(templates, report)``.
+    """
+    tiles, counts, timer, problems = [], [], [], []
+    for img, entry in shots:
+        t, c, s, p = examples_from_shot(img, entry, profile)
+        tiles += t
+        counts += c
+        timer += s
+        problems += p
+    report = {"tiles": len(tiles), "count_digits": len(counts), "timer_digits": len(timer), "problems": problems}
+    tiles = [(lab, g) for lab, g, _ in tiles]
+    counts = [(d, g) for d, g, _ in counts]
+    timer = [(d, g) for d, g, _ in timer]
+    for name, bank, font in (("count", counts, count_font), ("timer", timer, timer_font)):
+        miss = sorted(set(range(10)) - {d for d, _ in bank})
+        report[f"{name}_missing"] = miss
+        if miss and font:
+            bank += font_digits(font, missing=miss)
+            report[f"{name}_from_font"] = miss
+    t = templates_from_examples(tiles, counts or None)
+    if timer:
+        t.timer_labels = [d for d, _ in timer]
+        t.timer_digits = np.stack([g.ravel() for _, g in timer])
+    report["tile_labels_missing"] = sorted((set(str(v) for v in range(1, 14)) | {"J"}) - set(t.labels),
+                                           key=lambda x: (len(x), x))
+    return t, report

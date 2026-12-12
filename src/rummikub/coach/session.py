@@ -107,7 +107,11 @@ class CoachSession:
         sizes[me] = sum(read.rack)
         obs = observation_from_screen(read.rack, read.board.counts(), hand_sizes=sizes, melded=self.melded,
                                       rules=self.rules, player=me)
-        time_left = None if read.timer is None else read.timer * self.config.turn_seconds
+        time_left = None
+        if read.timer_seconds is not None and 0 <= read.timer_seconds <= self.config.turn_seconds:
+            time_left = float(read.timer_seconds)            # the app prints the seconds left
+        elif read.timer is not None:
+            time_left = read.timer * self.config.turn_seconds  # the app shows a shrinking bar
         self.advice = advise(obs, read.board, self.agent, time_left=time_left, per_drag=self.config.per_drag)
         out = ["내 차례예요", self.advice.summary()]
         choice = self.advice.quick or self.advice.best
