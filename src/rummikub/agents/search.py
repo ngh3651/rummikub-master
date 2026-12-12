@@ -83,7 +83,7 @@ class SearchAgent:
     def __init__(self, net: MLP, top_k: int = 4, determinizations: int = 12, margin: float = 0.2,
                  n_random: int = 12, opp_n_random: int = 4, opp_draw_samples: int = 6,
                  leaf_n_random: int = 6, leaf_draw_samples: Optional[int] = 10,
-                 hold_jokers: bool = False, seed: Optional[int] = None):
+                 hold_jokers: bool = False, leaf: str = "me", seed: Optional[int] = None):
         self.base = ValueAgent(net, n_random=n_random, seed=seed, hold_jokers=hold_jokers)
         self.net = net
         self.top_k = top_k
@@ -94,6 +94,10 @@ class SearchAgent:
         self.leaf_n_random = leaf_n_random
         self.leaf_draw_samples = leaf_draw_samples
         self.hold_jokers = hold_jokers
+        # leaf="me": score our best move at our next turn (any number of players).
+        # leaf="opp" (2 players): 1 - the opponent's own estimate of its reply. Cheaper,
+        # so more sampled worlds fit in the same time.
+        self.leaf = leaf
         self.rng = random.Random(seed)
         self.last: list[tuple[float, float, Optional[list[int]]]] = []  # (1-ply, searched, move)
 
@@ -105,12 +109,17 @@ class SearchAgent:
         g = _copy(world)
         g.step(Action.draw() if move is None else Action.put(move))
         k = 0
+        opp_value = None
         while not g.done and g.current != me:
             opp = self._sim_agent(seed * 17 + k, self.opp_n_random, self.opp_draw_samples)
-            g.step(opp.act(g.observation(g.current)))
+            v, S = opp.evaluate(g.observation(g.current))[0]
+            g.step(Action.draw() if S is None else Action.put(S))
+            opp_value = v
             k += 1
         if g.done:
             return g.rewards()[me]
+        if self.leaf == "opp" and g.rules.num_players == 2 and opp_value is not None:
+            return 1.0 - opp_value
         leaf = self._sim_agent(seed * 17 + 999, self.leaf_n_random, self.leaf_draw_samples)
         return leaf.evaluate(g.observation(me))[0][0]
 
@@ -143,11 +152,12 @@ def parse_options(text: str) -> tuple[str, dict[str, str]]:
 
 
 def make_search_agent(text: str, seed: int = 0) -> SearchAgent:
-    """``models/x.npz?k=4&d=12&m=0.2&hj=1`` -> SearchAgent."""
+    """``models/x.npz?k=4&d=12&m=0.2&hj=1&leaf=opp`` -> SearchAgent."""
     path, o = parse_options(text)
     return SearchAgent(MLP.load(path), top_k=int(o.get("k", 4)), determinizations=int(o.get("d", 12)),
                        margin=float(o.get("m", 0.2)), hold_jokers=o.get("hj", "0") == "1",
-                       leaf_draw_samples=int(o["lds"]) if "lds" in o else 10, seed=seed)
+                       leaf_draw_samples=int(o["lds"]) if "lds" in o else 10, leaf=o.get("leaf", "me"),
+                       seed=seed)
 
 
 __all__ = ["SearchAgent", "determinize", "make_search_agent", "parse_options"]

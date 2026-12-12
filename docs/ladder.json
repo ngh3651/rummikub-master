@@ -1,0 +1,176 @@
+{
+ "2p": {
+  "num_players": 2,
+  "games": 9000,
+  "seconds": 1868.4,
+  "agents": [
+   {
+    "label": "m4",
+    "elo": 1294.1,
+    "elo_lo": 1267.5,
+    "elo_hi": 1320.3,
+    "games": 1800,
+    "wins": 1498.0
+   },
+   {
+    "label": "m3_v2",
+    "elo": 1146.7,
+    "elo_lo": 1123.7,
+    "elo_hi": 1171.4,
+    "games": 1800,
+    "wins": 1203.0
+   },
+   {
+    "label": "tactician",
+    "elo": 1099.4,
+    "elo_lo": 1072.4,
+    "elo_hi": 1125.2,
+    "games": 1800,
+    "wins": 1092.0
+   },
+   {
+    "label": "joker-keeper",
+    "elo": 1063.1,
+    "elo_lo": 1037.4,
+    "elo_hi": 1087.5,
+    "games": 1800,
+    "wins": 1004.0
+   },
+   {
+    "label": "hoarder",
+    "elo": 1034.9,
+    "elo_lo": 1010.5,
+    "elo_hi": 1059.0,
+    "games": 1800,
+    "wins": 935.0
+   },
+   {
+    "label": "greedy-tiles",
+    "elo": 1000.0,
+    "elo_lo": 1000.0,
+    "elo_hi": 1000.0,
+    "games": 1800,
+    "wins": 850.0
+   },
+   {
+    "label": "greedy-points",
+    "elo": 1014.8,
+    "elo_lo": 992.5,
+    "elo_hi": 1038.9,
+    "games": 1800,
+    "wins": 886.0
+   },
+   {
+    "label": "human75",
+    "elo": 964.0,
+    "elo_lo": 938.2,
+    "elo_hi": 986.9,
+    "games": 1800,
+    "wins": 764.0
+   },
+   {
+    "label": "human50",
+    "elo": 932.4,
+    "elo_lo": 909.6,
+    "elo_hi": 954.9,
+    "games": 1800,
+    "wins": 691.0
+   },
+   {
+    "label": "casual-plus",
+    "elo": 498.8,
+    "elo_lo": 444.6,
+    "elo_hi": 532.4,
+    "games": 1800,
+    "wins": 77.0
+   }
+  ]
+ },
+ "4p": {
+  "num_players": 4,
+  "games": 1200,
+  "seconds": 116.6,
+  "agents": [
+   {
+    "label": "m4",
+    "elo": 1158.1,
+    "elo_lo": 1118.7,
+    "elo_hi": 1205.0,
+    "games": 496,
+    "wins": 220.0
+   },
+   {
+    "label": "m3_v2",
+    "elo": 1187.3,
+    "elo_lo": 1135.4,
+    "elo_hi": 1236.8,
+    "games": 460,
+    "wins": 225.0
+   },
+   {
+    "label": "tactician",
+    "elo": 1031.2,
+    "elo_lo": 985.3,
+    "elo_hi": 1075.1,
+    "games": 476,
+    "wins": 124.0
+   },
+   {
+    "label": "joker-keeper",
+    "elo": 1021.1,
+    "elo_lo": 973.5,
+    "elo_hi": 1067.9,
+    "games": 484,
+    "wins": 119.0
+   },
+   {
+    "label": "hoarder",
+    "elo": 1032.3,
+    "elo_lo": 984.4,
+    "elo_hi": 1084.2,
+    "games": 480,
+    "wins": 125.0
+   },
+   {
+    "label": "greedy-tiles",
+    "elo": 1000.0,
+    "elo_lo": 1000.0,
+    "elo_hi": 1000.0,
+    "games": 472,
+    "wins": 106.0
+   },
+   {
+    "label": "greedy-points",
+    "elo": 1038.3,
+    "elo_lo": 996.1,
+    "elo_hi": 1085.5,
+    "games": 468,
+    "wins": 125.0
+   },
+   {
+    "label": "human75",
+    "elo": 939.8,
+    "elo_lo": 886.3,
+    "elo_hi": 988.0,
+    "games": 508,
+    "wins": 85.0
+   },
+   {
+    "label": "human50",
+    "elo": 902.1,
+    "elo_lo": 855.1,
+    "elo_hi": 951.5,
+    "games": 484,
+    "wins": 66.0
+   },
+   {
+    "label": "casual-plus",
+    "elo": 459.7,
+    "elo_lo": 229.3,
+    "elo_hi": 570.1,
+    "games": 472,
+    "wins": 5.0
+   }
+  ]
+ }
+}

@@ -20,8 +20,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from rummikub.ladder import markdown, rate, run_ladder  # noqa: E402
 from rummikub.solver import DEFAULT_BACKEND  # noqa: E402
 
-DEFAULT_AGENTS = ["m3_v2=value:models/m3_v2.npz", "tactician", "joker-keeper", "hoarder",
-                  "greedy-tiles", "greedy-points", "human75", "human50", "casual-plus"]
+DEFAULT_AGENTS = ["m4=value:models/m4.npz", "m3_v2=value:models/m3_v2.npz", "tactician", "joker-keeper",
+                  "hoarder", "greedy-tiles", "greedy-points", "human75", "human50", "casual-plus"]
+# bots never used in training (marked with a dagger in the report)
+HELD_OUT = ["tactician", "joker-keeper", "greedy-tiles", "greedy-points", "human50", "casual-plus"]
 
 
 def main() -> None:
@@ -29,7 +31,7 @@ def main() -> None:
     ap.add_argument("--agents", nargs="+", default=DEFAULT_AGENTS)
     ap.add_argument("--games-2p", type=int, default=200, help="games per pair")
     ap.add_argument("--games-4p", type=int, default=1200, help="total 4-player games")
-    ap.add_argument("--held-out", nargs="*", default=[], help="labels never used in training (marked †)")
+    ap.add_argument("--held-out", nargs="*", default=HELD_OUT, help="labels never used in training (marked †)")
     ap.add_argument("--out", default="docs/ladder")
     ap.add_argument("--seed", type=int, default=31_000_000)
     ap.add_argument("--workers", type=int, default=None)
