@@ -6,7 +6,7 @@ on:
   pull_request:
 
 jobs:
-  test:
+  python-reference:
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -18,3 +18,17 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - run: pip install -e ".[dev]"
       - run: pytest -q
+
+  rust-core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - run: pip install -e ".[dev]" ./rust
+      - name: tests (rust backend + python-vs-rust differential tests)
+        run: pytest -q
+      - name: baseline smoke run
+        run: python scripts/baseline_arena.py --games 40

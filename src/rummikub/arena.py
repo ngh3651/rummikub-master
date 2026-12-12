@@ -28,7 +28,8 @@ class MatchResult:
     seconds: float
 
     def summary(self) -> str:
-        lines = [f"{self.games} games, {self.mean_turns:.1f} turns/game, {self.seconds / max(1, self.games):.2f}s/game"]
+        lines = [f"{self.games} games, {self.mean_turns:.1f} turns/game, "
+                 f"{1000 * self.seconds / max(1, self.games):.1f} ms/game (wall)"]
         for name, w in zip(self.names, self.wins):
             lo, hi = wilson(w, self.games)
             lines.append(f"  {name:16s} win {w / self.games:6.1%}  (95% CI {lo:.1%}-{hi:.1%})")
@@ -49,3 +50,31 @@ def run_match(agents, games: int, rules: Rules | None = None, seed: int = 0) -> 
             wins[i] += r
         turns += state.turn
     return MatchResult([a.name for a in agents], games, wins, turns / max(1, games), time.perf_counter() - t0)
+
+
+def _play_one(args):
+    specs, rules, seed, first = args
+    from .agents import make_agent
+
+    agents = [make_agent(sp, seed=seed * 31 + i) for i, sp in enumerate(specs)]
+    state = play_game(agents, rules, seed=seed, first_player=first)
+    return state.rewards(), state.turn
+
+
+def run_match_parallel(specs: list[str], games: int, rules: Rules | None = None, seed: int = 0,
+                       workers: int | None = None) -> MatchResult:
+    """Like run_match but agents are given by name and games run on all CPU cores."""
+    import multiprocessing as mp
+
+    n = len(specs)
+    rules = rules or Rules(num_players=n)
+    jobs = [(specs, rules, seed + g, g % n) for g in range(games)]
+    wins = [0.0] * n
+    turns = 0
+    t0 = time.perf_counter()
+    with mp.get_context("fork").Pool(workers) as pool:
+        for rewards, t in pool.imap_unordered(_play_one, jobs, chunksize=8):
+            for i, r in enumerate(rewards):
+                wins[i] += r
+            turns += t
+    return MatchResult(list(specs), games, wins, turns / max(1, games), time.perf_counter() - t0)

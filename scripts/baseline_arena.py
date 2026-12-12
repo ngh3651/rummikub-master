@@ -1,4 +1,4 @@
-"""Baseline tournament: random vs greedy bots (2-player and 4-player)."""
+"""Baseline tournament: random vs greedy bots (2-player and 4-player), all CPU cores."""
 
 import argparse
 import sys
@@ -6,25 +6,25 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from rummikub.agents import GreedyAgent, RandomAgent  # noqa: E402
-from rummikub.arena import run_match  # noqa: E402
+from rummikub.arena import run_match_parallel  # noqa: E402
 from rummikub.game import Rules  # noqa: E402
+from rummikub.solver import DEFAULT_BACKEND  # noqa: E402
 
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--games", type=int, default=200)
+    ap.add_argument("--games", type=int, default=2000)
+    ap.add_argument("--workers", type=int, default=None)
     args = ap.parse_args()
-    pairs = [
-        ("greedy-tiles vs random", [GreedyAgent("tiles"), RandomAgent(seed=7)]),
-        ("greedy-tiles vs greedy-points", [GreedyAgent("tiles"), GreedyAgent("points")]),
+    print(f"solver backend: {DEFAULT_BACKEND}")
+    matches = [
+        ("greedy-tiles vs random (2p)", ["greedy-tiles", "random"], 2),
+        ("greedy-tiles vs greedy-points (2p)", ["greedy-tiles", "greedy-points"], 2),
+        ("4-player free-for-all", ["greedy-tiles", "greedy-points", "random", "random"], 4),
     ]
-    for title, agents in pairs:
-        print(f"== {title} (2p)")
-        print(run_match(agents, args.games, Rules(num_players=2)).summary())
-    four = [GreedyAgent("tiles"), GreedyAgent("points"), RandomAgent(seed=1), RandomAgent(seed=2)]
-    print("== 4-player free-for-all")
-    print(run_match(four, args.games, Rules(num_players=4)).summary())
+    for title, specs, n in matches:
+        r = run_match_parallel(specs, args.games, Rules(num_players=n), workers=args.workers)
+        print(f"== {title}\n{r.summary()}  ({r.games / r.seconds:.0f} games/s wall)")
 
 
 if __name__ == "__main__":

@@ -6,18 +6,21 @@
 A self-play Rummikub AI that learns from the rules alone (no hand-written strategy), trained on CPU only,
 with the end goal of a real-time coach that reads the phone game screen.
 
-## 현재 상태 (M0)
+## 현재 상태 (M0 + M2)
 
 * **정확한 규칙 엔진**: 테이블을 타일 멀티셋으로 보고, 합법 여부를 동적계획법으로 정확히 판정
   (van Rijn et al. 2015 확장: 조커, 테이블 제약, 30점 등록, 임의 가중치, 실제 배치 복원)
 * **브루트포스 대조 테스트**: 수천 개의 무작위 배치에서 DP 결과 = 완전탐색 결과
-* **기준 봇**: random, greedy-tiles, greedy-points + 좌석 순환·신뢰구간이 있는 대전 도구
+* **Rust 코어** (`rust/`, PyO3): Python 구현과 한 줄씩 대응하는 이식. 무작위 4,500여 건 + 실전 국면에서
+  가중치·선택한 수·배치까지 **100% 동일**함을 테스트로 보장. 상한(upper bound) 가지치기까지 더해
+  실전 국면 한 번 풀기 평균 0.8ms, 4코어에서 **초당 270~430판** 자기대국
+* **기준 봇**: random, greedy-tiles, greedy-points + 좌석 순환·신뢰구간이 있는 병렬 대전 도구
 
-| 대전 (200판) | 결과 |
+| 대전 (2,000판, 좌석 순환) | 결과 (95% 신뢰구간) |
 |---|---|
-| greedy-tiles vs random (2인) | 76.0% : 24.0% |
-| greedy-tiles vs greedy-points (2인) | 52.5% : 47.5% |
-| 4인 (tiles / points / random / random) | 55.5% / 36.5% / 1.5% / 6.5% |
+| greedy-tiles vs random (2인) | 74.1% (72.1–76.0) : 25.9% |
+| greedy-tiles vs greedy-points (2인) | 49.4% (47.2–51.5) : 50.6% |
+| 4인 (tiles / points / random / random) | 56.1% / 35.5% / 3.5% / 4.9% |
 
 로드맵과 설계 근거: [docs/ROADMAP.md](docs/ROADMAP.md)
 
@@ -25,9 +28,12 @@ with the end goal of a real-time coach that reads the phone game screen.
 
 ```bash
 pip install -e ".[dev]"
-pytest -q                                  # 규칙·솔버 테스트
-python scripts/baseline_arena.py --games 200
+pip install ./rust                          # (선택) Rust 코어: Rust 툴체인 필요, 20배 이상 빠름
+pytest -q                                   # 규칙·솔버·백엔드 대조 테스트
+python scripts/baseline_arena.py --games 2000
 ```
+
+Rust 코어가 없으면 자동으로 순수 Python 구현을 씁니다 (`RUMMIKUB_PURE_PYTHON=1`로 강제 가능).
 
 ```python
 from rummikub.solver import solve
@@ -50,8 +56,9 @@ src/rummikub/
   solver.py    정확한 배치 솔버 (최대 가중치 합법 수, 등록 30점, 배치 복원)
   game.py      게임 진행, 관측(내가 볼 수 있는 정보만), 점수
   agents/      기준 봇 (측정용)
-  arena.py     대전·승률·신뢰구간
-tests/         브루트포스 대조, 규칙 테스트
+  arena.py     대전·승률·신뢰구간 (멀티프로세스)
+rust/          같은 솔버의 Rust 이식 (PyO3, maturin)
+tests/         브루트포스 대조, 규칙 테스트, Python↔Rust 대조
 docs/          로드맵
 ```
 

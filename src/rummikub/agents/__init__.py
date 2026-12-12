@@ -72,3 +72,12 @@ class GreedyAgent(Agent):
     def act(self, obs: Observation) -> Action:
         S = best_play(obs, self.w)
         return Action.draw() if S is None else Action.put(S)
+
+
+def make_agent(spec: str, seed: int = 0) -> Agent:
+    """Build an agent from a short name (used by multi-process runners)."""
+    if spec == "random":
+        return RandomAgent(seed=seed)
+    if spec.startswith("greedy-"):
+        return GreedyAgent(spec.split("-", 1)[1])
+    raise ValueError(f"unknown agent {spec!r}")

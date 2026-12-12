@@ -1,0 +1,18 @@
+[package]
+name = "rummikub_core"
+version = "0.1.0"
+edition = "2021"
+description = "Fast exact Rummikub arrangement solver (Rust port of rummikub.solver)"
+license = "MIT"
+
+[lib]
+name = "rummikub_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pyo3 = { version = "0.30", features = ["abi3-py310"] }
+rustc-hash = "2"
+
+[profile.release]
+lto = true
+codegen-units = 1

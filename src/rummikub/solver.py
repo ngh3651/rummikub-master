@@ -26,6 +26,7 @@ groups, the largest per-colour count and the number of jokers.
 
 from __future__ import annotations
 
+import os
 import sys
 from dataclasses import dataclass, field
 from typing import Optional, Sequence, Union
@@ -34,6 +35,13 @@ from .sets import Placed
 from .tiles import JOKER, MAX_VALUE, NUM_COLORS, NUM_TYPES, tile_type, value_of
 
 NEG = float("-inf")
+
+try:  # optional fast backend (rust/, built with maturin)
+    import rummikub_core as _core
+except ImportError:  # pragma: no cover - depends on the environment
+    _core = None
+
+DEFAULT_BACKEND = "python" if (_core is None or os.environ.get("RUMMIKUB_PURE_PYTHON")) else "rust"
 Weights = Union[None, Sequence[float], Sequence[Sequence[float]]]
 
 
@@ -68,6 +76,31 @@ def _prefix_weights(optional: Sequence[int], weights: Weights) -> list[list[floa
     return pre
 
 
+def _upper_bounds(wpre: list[list[float]]) -> list[list[float]]:
+    """ub[v][c]: max weight still obtainable from DP layer (v, c) on (c = 4: group stage).
+
+    Computed with the same float operations as the Rust port so both prune alike.
+    """
+    pos = [0.0] * NUM_TYPES
+    for t in range(NUM_TYPES):
+        acc = 0.0
+        pre = wpre[t]
+        for k in range(len(pre) - 1):
+            d = pre[k + 1] - pre[k]
+            if d > 0.0:
+                acc += d
+        pos[t] = acc
+    joker_ub = max(wpre[JOKER])
+    ub = [[0.0] * (NUM_COLORS + 1) for _ in range(MAX_VALUE + 2)]
+    nxt = joker_ub
+    for v in range(MAX_VALUE, 0, -1):
+        ub[v][NUM_COLORS] = nxt
+        for c in range(NUM_COLORS - 1, -1, -1):
+            nxt = nxt + pos[tile_type(c, v)]
+            ub[v][c] = nxt
+    return ub
+
+
 def _groups_feasible(R: int, maxg: int, jg: int) -> int:
     """Return a number of groups k that fits, or -1.
 
@@ -85,23 +118,17 @@ def _groups_feasible(R: int, maxg: int, jg: int) -> int:
     return -1
 
 
-def solve(
-    mandatory: Sequence[int],
-    optional: Sequence[int],
-    weights: Weights = None,
-    min_points: int = 0,
-    with_arrangement: bool = True,
-) -> Optional[SolveResult]:
-    """Max-weight play. Returns None if the mandatory tiles alone can't be arranged."""
-    if len(mandatory) != NUM_TYPES or len(optional) != NUM_TYPES:
-        raise ValueError("count vectors must have length 53")
+def _steps_py(mandatory: Sequence[int], optional: Sequence[int], wpre: list[list[float]],
+              min_points: int):
+    """Pure-Python DP. Returns None or (best weight, jokers used, optimal path steps)."""
     Jm = mandatory[JOKER]
     Jt = Jm + optional[JOKER]
-    wpre = _prefix_weights(optional, weights)
     use_pts = min_points > 0
-    # With nothing optional every feasible arrangement has value 0, so the first one
-    # found is optimal: stop searching as soon as one is found (pure feasibility).
-    early = sum(optional) == 0
+    # Upper bound of what is still achievable from layer (v, c): the positive weights of
+    # every optional tile not yet decided plus the best joker term. A node stops
+    # exploring as soon as it reaches its bound (nothing can beat it). With nothing
+    # optional the bound is 0, so pure feasibility stops at the first arrangement.
+    ub = _upper_bounds(wpre)
     # cap[c][v] = how many real tiles of colour c, value v exist at all (v = 14, 15 -> 0);
     # used to prune runs that can never be completed.
     cap = [[0] * (MAX_VALUE + 3) for _ in range(NUM_COLORS)]
@@ -128,6 +155,7 @@ def solve(
         best = NEG
         best_choice = None
         jrem = Jt - jused
+        ubv = ub[v][c]
         if c == NUM_COLORS:
             # group stage for value v
             for jg in range(jrem + 1):
@@ -139,7 +167,7 @@ def solve(
                 if val > best:
                     best = val
                     best_choice = ("g", jg, k, (v + 1, 0, state, jused + jg, npts, 0, 0))
-                    if early:
+                    if best >= ubv:
                         break
         else:
             t = tile_type(c, v)
@@ -175,13 +203,13 @@ def solve(
                             if val > best:
                                 best = val
                                 best_choice = ("c", u, e3, s, r, j, g, nkey)
-                                if early:
+                                if best >= ubv:
                                     break
-                        if early and best > NEG:
+                        if best >= ubv:
                             break
-                    if early and best > NEG:
+                    if best >= ubv:
                         break
-                if early and best > NEG:
+                if best >= ubv:
                     break
         memo[key] = best
         if best_choice is not None:
@@ -196,25 +224,60 @@ def solve(
     if best == NEG:
         return None
 
-    # Walk the choices to recover what was used and (optionally) the arrangement.
-    used = [0] * NUM_TYPES
     key = start
     steps: list[tuple] = []
     while key[0] <= MAX_VALUE:
         ch = choice[key]
-        steps.append((key, ch))
+        steps.append(((key[0], key[1]), ch[:-1] + (None,)))
         key = ch[-1]
-    final_jused = key[3]
-    for (v, c, *_), ch in steps:
+    return best, key[3], steps
+
+
+def _steps_rust(mandatory, optional, wpre, min_points):
+    out = _core.solve_steps(list(mandatory), list(optional), wpre, min_points)
+    if out is None:
+        return None
+    best, jused, raw = out
+    steps = []
+    for v, c, kind, a, b, c2, d, e, f6 in raw:
+        if kind == 0:
+            steps.append(((v, c), ("c", a, b, c2, d, e, f6, None)))
+        else:
+            steps.append(((v, c), ("g", a, b, None)))
+    return best, jused, steps
+
+
+def solve(
+    mandatory: Sequence[int],
+    optional: Sequence[int],
+    weights: Weights = None,
+    min_points: int = 0,
+    with_arrangement: bool = True,
+    backend: Optional[str] = None,
+) -> Optional[SolveResult]:
+    """Max-weight play. Returns None if the mandatory tiles alone can't be arranged.
+
+    ``backend``: "rust" (fast, needs the ``rummikub_core`` extension), "python"
+    (reference) or None = rust when available.
+    """
+    if len(mandatory) != NUM_TYPES or len(optional) != NUM_TYPES:
+        raise ValueError("count vectors must have length 53")
+    wpre = _prefix_weights(optional, weights)
+    use_rust = (backend or DEFAULT_BACKEND) == "rust"
+    if use_rust and _core is None:
+        raise RuntimeError("rust backend requested but rummikub_core is not installed")
+    out = (_steps_rust if use_rust else _steps_py)(mandatory, optional, wpre, min_points)
+    if out is None:
+        return None
+    best, final_jused, steps = out
+    used = [0] * NUM_TYPES
+    for (v, c), ch in steps:
         if ch[0] == "c":
             t = tile_type(c, v)
             used[t] = ch[1] - mandatory[t]
-    used[JOKER] = final_jused - Jm
-
-    arrangement: list[list[Placed]] = []
-    if with_arrangement:
-        arrangement = _build_arrangement(steps)
-    points = sum(value_of(rep) for st in arrangement for _, rep in st) if with_arrangement else 0
+    used[JOKER] = final_jused - mandatory[JOKER]
+    arrangement: list[list[Placed]] = _build_arrangement(steps) if with_arrangement else []
+    points = sum(value_of(rep) for st in arrangement for _, rep in st)
     return SolveResult(used=used, weight=best, points=points, arrangement=arrangement)
 
 

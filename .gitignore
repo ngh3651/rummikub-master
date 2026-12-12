@@ -8,3 +8,5 @@ dist/
 runs/
 checkpoints/
 *.pt
+rust/target/
+Cargo.lock.bak
