@@ -110,6 +110,11 @@ python scripts/coach_live.py --profile profiles/rummikub_app_2340x1080.json --pl
 python scripts/coach_replay.py --frames frames --fps 4 --players 2 --turn-seconds 60   # 화면 녹화를 라이브처럼 다시 돌리기
 ```
 
+윈도우에서는 `coach_windows.bat`을 더블클릭하면 된다. 처음 한 번 패키지를 설치하고, 폰 화면을 PC에 띄우고(scrcpy,
+마우스로 둘 수 있음), 인원·턴 제한을 물은 뒤 코치를 켠다. 미리 할 것: 폰의 USB 디버깅 켜기 + USB 연결,
+[Python 3.10+](https://www.python.org/downloads/) 설치("Add to PATH" 체크),
+[scrcpy 윈도우용](https://github.com/Genymobile/scrcpy/releases) zip을 다운로드 폴더·바탕화면·저장소 폴더 중 한 곳에 압축 풀기.
+
 ## 빠른 시작
 
 ```bash
