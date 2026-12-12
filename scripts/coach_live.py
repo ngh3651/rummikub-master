@@ -4,6 +4,8 @@
     python scripts/coach_live.py --profile profiles/rummikub_app_2340x1080.json \\
         --players 4 --turn-seconds 30 --source adb
 
+On Windows, ``coach_windows.bat`` (repository root) does the setup and starts this with adb.
+
 The official app's profile and templates ship in ``profiles/`` (made from the user's
 screenshots with ``scripts/coach_real_app.py``); another phone or app needs its own.
 
