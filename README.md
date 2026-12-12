@@ -6,19 +6,29 @@
 A self-play Rummikub AI that learns from the rules alone (no hand-written strategy), trained on CPU only,
 with the end goal of a real-time coach that reads the phone game screen.
 
-## 현재 상태 (M0 + M2 + M3)
+## 현재 상태 (M0 + M2 + M3 + M4 1단계)
 
-**M3: 규칙만 알고 자기대국으로 배운 AI가 greedy 봇을 2인 66.5%, 4인 47.5%(기준 25%)로 이깁니다.**
+**규칙만 알고 자기대국으로 배운 AI(`models/m4.npz`)가 손코딩 봇 8종과 예전 버전을 모두 넣은 2인전 Elo 순위표에서 1위입니다.**
 
-| 학습한 AI (`models/m3_v2.npz`) vs greedy-tiles | 승률 (95% 신뢰구간) |
-|---|---|
-| 2인, 1,000판 | **66.5%** (63.5–69.4) |
-| 4인 (AI 1 + greedy 3), 600판 | **47.5%** (43.5–51.5), 기준 25% |
+"greedy 봇만 이기면 무슨 소용이냐"는 지적이 맞았습니다. 조커를 아끼고 3장 이상일 때만 내는 두 줄짜리 봇(`tactician`)도
+greedy를 65% 이깁니다. 그래서 이제는 스타일이 다른 여러 상대와 예전 버전을 모두 넣은 순위표로 잽니다
+([EVALUATION.md](docs/EVALUATION.md), 전체 표 [ladder.md](docs/ladder.md)).
 
+| 2인전 순위표 (쌍마다 200판, 총 9,000판) | Elo (95% 구간) | m4의 맞대결 승률 |
+|---|---|---|
+| **m4** (이번 학습) | **1294** (1268–1320) | – |
+| m3_v2 (이전 버전) | 1147 (1124–1171) | 72% |
+| tactician (조커 아끼기 + 3장 이상만, 학습에 안 씀) | 1099 (1072–1125) | 73% |
+| greedy-tiles (최대한 많이 내기, 학습에 안 씀) | 1000 (기준) | 84% |
+| human50 (복잡한 재배치를 절반 놓침, 학습에 안 씀) | 932 (910–955) | 87% |
+
+* **4인전**(10명 중 4명 조합 1,200판): m4 1158, m3_v2 1187로 구간이 겹쳐 차이 없음. 둘 다 봇들(1000~1038)보다는 셉니다.
+* **학습량**: 자기대국 총 22,716판. M3까지 18,300판(인원별 기록 없음) + 이번 4,416판(2인 2,704 / 3인 862 / 4인 850).
+  이번 학습은 절반을 예전 버전·사람 흉내 봇과 섞어 두었습니다(특정 상대에게만 강해지는 것 방지).
 * **after-state 가치망** (NumPy MLP, CPU): 솔버가 "최대한 내기"와 "일부 남기기" 후보를 만들고, 망이 각 후보 뒤의
-  상태와 "먹기"(뽑힐 수 있는 타일 전체의 기대값)를 평가해 고른다. 전략 규칙은 하나도 없다.
-* 자기대국 학습 총 18,300판, 4코어 CPU로 약 36분 (MC 8,000판 → TD(λ) 8,000판 → v2 2,300판). 다음 턴 이동성(솔버로 정확히 계산)을 입력에 더한 v2가
-  v1(49.9%)보다 크게 강하다. 자세한 실험과 틀렸던 진단: [ROADMAP 4.3](docs/ROADMAP.md#m3-결과-a-단계-탐색-없이-1수-평가만)
+  상태와 "먹기"(뽑힐 수 있는 타일 전체의 기대값)를 평가해 고른다. 전략 규칙은 하나도 없다. M3 실험과 틀렸던 진단:
+  [ROADMAP 4.3](docs/ROADMAP.md#m3-결과-a-단계-탐색-없이-1수-평가만)
+* **결정 시 탐색**(`search:` 에이전트): 상대 패를 여러 번 가정해 한 바퀴 앞을 둬 보는 첫 구현. 아직 효과가 오차 안이라 기본은 꺼 둠.
 
 
 * **정확한 규칙 엔진**: 테이블을 타일 멀티셋으로 보고, 합법 여부를 동적계획법으로 정확히 판정
@@ -27,8 +37,8 @@ with the end goal of a real-time coach that reads the phone game screen.
 * **Rust 코어** (`rust/`, PyO3): Python 구현과 한 줄씩 대응하는 이식. 무작위 4,500여 건 + 실전 국면에서
   가중치·선택한 수·배치까지 **100% 동일**함을 테스트로 보장. 상한(upper bound) 가지치기까지 더해
   실전 국면 한 번 풀기 평균 0.8ms, 4코어에서 **초당 270~430판** 자기대국
-* **기준 봇**: random, greedy-tiles, greedy-points, 사람 흉내 봇(casual, casual-plus) + 좌석 순환·신뢰구간이
-  있는 병렬 대전 도구
+* **기준 봇**: random, greedy-tiles, greedy-points, 사람 흉내 봇(casual, casual-plus, human50/75), 스타일 봇
+  (tactician, joker-keeper, hoarder) + 좌석 순환·신뢰구간이 있는 병렬 대전 도구와 Elo 순위표(`ladder.py`)
 * **숨은 패 확률 v0** (`belief.py`): 타일별 "다음에 뽑을 확률 / 더미에 남아 있을 확률 / 상대별 보유 확률"
   (정확한 초기하분포, 시뮬레이션 대조 테스트). 학습형 믿음 모델로 확장 예정
 
@@ -42,7 +52,7 @@ with the end goal of a real-time coach that reads the phone game screen.
 
 **▶ https://ngh3651.github.io/rummikub-master/** (폰·PC 브라우저, 설치·로그인 없음)
 
-* 학습한 AI(`models/m3_v2.npz`) 또는 그리디 봇과 1:1. 106장, 조커 2장, 첫 등록 30점.
+* 학습한 AI(`models/m4.npz`) 또는 그리디 봇과 1:1. 106장, 조커 2장, 첫 등록 30점.
 * 타일을 **끌어다** 묶음·빈 테이블·내 패에 놓는 방식(손가락·마우스). 눌러서 여러 장 골라 함께 끌거나 **+**를 눌러도 됩니다.
   테이블 묶음을 쪼개고 다시 붙이는 재배치도 되고, 완료를 누르면 엔진이 규칙을 검사합니다.
 * **AI 추천**: 학습한 AI가 내 자리라면 무엇을 할지와 예상 승률. **단계별로 보기**를 누르면 지금 테이블에서 추천 배치까지
@@ -101,8 +111,11 @@ pip install -e ".[dev]"
 pip install ./rust                          # (선택) Rust 코어: Rust 툴체인 필요, 20배 이상 빠름
 pytest -q                                   # 규칙·솔버·백엔드 대조 테스트
 python scripts/baseline_arena.py --games 2000
-python scripts/train_m3.py --out runs/m3 --features 2 --minutes 9   # 자기대국 학습 (이어서 실행 가능)
-python scripts/decision_stats.py models/m3_v2.npz --games 120      # greedy와 결정 비교
+python scripts/train_m3.py --out runs/m4 --init-weights models/m3_v2.npz --league-prob 0.5 \
+    --snapshot-every 15 --styles human75 hoarder --minutes 70     # 섞인 상대 학습 (이어서 실행 가능)
+python scripts/match.py value:models/m4.npz tactician --games 400  # 1:1 대전
+python scripts/ladder.py --games-2p 200 --games-4p 1200            # Elo 순위표 (docs/ladder.md)
+python scripts/decision_stats.py models/m4.npz --games 120         # greedy와 결정 비교
 ```
 
 Rust 코어가 없으면 자동으로 순수 Python 구현을 씁니다 (`RUMMIKUB_PURE_PYTHON=1`로 강제 가능).
@@ -128,7 +141,8 @@ src/rummikub/
   solver.py    정확한 배치 솔버 (최대 가중치 합법 수, 등록 30점, 배치 복원)
   belief.py    안 보이는 타일의 위치 확률
   game.py      게임 진행, 관측(내가 볼 수 있는 정보만), 점수
-  agents/      기준 봇 (측정용) + value.py (학습한 가치망 AI)
+  agents/      기준 봇·스타일 봇 (측정용) + value.py (학습한 가치망 AI) + search.py (결정 시 탐색)
+  ladder.py    Elo 순위표 (2인 전체 맞대결, 4인 조합 대전, bootstrap 구간)
   features.py  관측 → 입력 벡터 (v1 원시 타일 정보, v2 + 다음 턴 이동성)
   mlp.py       NumPy MLP + Adam (딥러닝 라이브러리 없이 CPU 학습)
   train.py     자기대국 + TD(λ) 학습 루프 (멀티프로세스, 재개 가능)

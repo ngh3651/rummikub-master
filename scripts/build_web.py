@@ -58,7 +58,7 @@ def export_model(npz: Path, out: Path) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="_site")
-    ap.add_argument("--model", default=str(ROOT / "models" / "m3_v2.npz"))
+    ap.add_argument("--model", default=str(ROOT / "models" / "m4.npz"))
     ap.add_argument("--pyodide-dir", default=None, help=f"unpacked npm package pyodide@{PYODIDE_VERSION}")
     a = ap.parse_args()
     out = Path(a.out)

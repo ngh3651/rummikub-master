@@ -33,12 +33,17 @@ class ValueAgent:
     name = "value"
 
     def __init__(self, net: MLP, n_random: int = 12, epsilon: float = 0.0,
-                 seed: Optional[int] = None):
+                 seed: Optional[int] = None, draw_samples: Optional[int] = None,
+                 hold_jokers: bool = False):
         self.net = net
         self.version = version_of(net.params[0].shape[0])
         self.n_random = n_random
         self.epsilon = epsilon
         self.rng = random.Random(seed)
+        # None = exact expectation over every unseen tile type; k = average over k sampled
+        # draws (cheaper; used for simulated players inside search)
+        self.draw_samples = draw_samples
+        self.hold_jokers = hold_jokers
 
     # -- after-state features ---------------------------------------------------
     def _after_play(self, obs: Observation, S) -> np.ndarray:
@@ -67,6 +72,10 @@ class ValueAgent:
             return float(self.net.predict(self._after_draw(obs, None))[0])
         unseen = obs.unseen
         types = [t for t in range(NUM_TYPES) if unseen[t] > 0]
+        if self.draw_samples and self.draw_samples < len(types):
+            drawn = self.rng.choices(types, weights=[unseen[t] for t in types], k=self.draw_samples)
+            X = np.stack([self._after_draw(obs, t) for t in drawn])
+            return float(self.net.predict(X).mean())
         X = np.stack([self._after_draw(obs, t) for t in types])
         p = self.net.predict(X)
         w = np.array([unseen[t] for t in types], dtype=np.float64)
@@ -74,7 +83,7 @@ class ValueAgent:
 
     def evaluate(self, obs: Observation) -> list[tuple[float, Optional[list[int]]]]:
         """[(estimated win probability, play or None for draw)], best first."""
-        plays = candidate_plays(obs, self.rng, self.n_random)
+        plays = candidate_plays(obs, self.rng, self.n_random, self.hold_jokers)
         out: list[tuple[float, Optional[list[int]]]] = [(self.draw_value(obs), None)]
         if plays:
             X = np.stack([self._after_play(obs, S) for S in plays])
