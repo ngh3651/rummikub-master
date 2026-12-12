@@ -9,6 +9,7 @@
 //! layer at a time and then a "group stage". Per colour the state counts open runs
 //! of length 1, 2 and >= 3. The memo key is packed into a u64.
 
+#[cfg(feature = "python")]
 use pyo3::prelude::*;
 use rustc_hash::FxHashMap;
 
@@ -262,11 +263,12 @@ impl Solver {
 
 /// One DP step for Python: (v, c, kind, a, b, c2, d, e, f)
 /// kind 0 = colour layer (u, e3, s, r, j, g); kind 1 = group stage (jg, k, 0, 0, 0, 0).
-type Step = (u8, u8, u8, u8, u8, u8, u8, u8, u8);
+pub type Step = (u8, u8, u8, u8, u8, u8, u8, u8, u8);
 
 /// Solve the max-weight play. `wpre[t]` are prefix sums of per-copy weights of the
 /// optional tiles of type t (length optional[t] + 1). Returns None if infeasible,
 /// else (best weight, jokers used, steps of the optimal path).
+#[cfg(feature = "python")]
 #[pyfunction]
 #[pyo3(signature = (mandatory, optional, wpre, min_points=0))]
 fn solve_steps(
@@ -338,6 +340,7 @@ pub fn solve_core(
     Some((best, key.jused, steps))
 }
 
+#[cfg(feature = "python")]
 #[pymodule]
 fn rummikub_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(solve_steps, m)?)?;

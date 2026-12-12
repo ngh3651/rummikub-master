@@ -38,6 +38,26 @@ with the end goal of a real-time coach that reads the phone game screen.
 | greedy-tiles vs greedy-points (2인) | 49.4% (47.2–51.5) : 50.6% |
 | 4인 (tiles / points / random / random) | 56.1% / 35.5% / 3.5% / 4.9% |
 
+## 베타: 브라우저에서 AI와 대전
+
+**▶ https://ngh3651.github.io/rummikub-master/** (폰·PC 브라우저, 설치·로그인 없음)
+
+* 학습한 AI(`models/m3_v2.npz`) 또는 그리디 봇과 1:1. 106장, 조커 2장, 첫 등록 30점.
+* 타일을 눌러 고르고(여러 장 가능) 옮길 곳의 **+**를 누르는 방식. 테이블 묶음을 쪼개고 다시 붙이는 재배치도 됩니다.
+  완료를 누르면 엔진이 규칙을 검사합니다. **AI 추천** 버튼은 학습한 AI가 내 자리라면 무엇을 할지와 예상 승률을 보여 줍니다.
+* **서버 없이 기기에서 계산**: 같은 파이썬 규칙 엔진을 [Pyodide](https://pyodide.org)로 돌리고, 정확한 솔버는 Rust 코어를
+  WebAssembly로 컴파일해 씁니다(`web/solver-wasm`, Python 기준 구현과 4,568개 사례에서 결과 100% 일치를 CI가 확인).
+  가치망의 행렬 곱은 JavaScript가 맡아 NumPy 없이 동작하고, 학습 때와 같은 수를 두는지 `tests/test_lite.py`가 확인합니다.
+  AI 한 수는 보통 0.1초 안팎.
+* 로컬 실행:
+  ```bash
+  rustup target add wasm32-unknown-unknown
+  cargo build --release --target wasm32-unknown-unknown --manifest-path web/solver-wasm/Cargo.toml
+  (cd /tmp && npm pack pyodide@314.0.8 && tar xzf pyodide-314.0.8.tgz)
+  python scripts/build_web.py --out _site --pyodide-dir /tmp/package
+  python -m http.server -d _site 8000          # http://localhost:8000
+  ```
+
 로드맵과 설계 근거: [docs/ROADMAP.md](docs/ROADMAP.md)
 
 ## 빠른 시작
@@ -78,10 +98,13 @@ src/rummikub/
   features.py  관측 → 입력 벡터 (v1 원시 타일 정보, v2 + 다음 턴 이동성)
   mlp.py       NumPy MLP + Adam (딥러닝 라이브러리 없이 CPU 학습)
   train.py     자기대국 + TD(λ) 학습 루프 (멀티프로세스, 재개 가능)
+  lite.py      NumPy 없는 같은 AI (브라우저용)
+  play.py      사람 vs AI 세션 (규칙 검사, 테이블 배치 유지, AI 추천)
   arena.py     대전·승률·신뢰구간 (멀티프로세스)
 rust/          같은 솔버의 Rust 이식 (PyO3, maturin)
 tests/         브루트포스 대조, 규칙 테스트, Python↔Rust 대조
 models/        학습된 가중치
+web/           브라우저 베타 (UI, Pyodide 워커, solver-wasm = Rust 솔버 → WebAssembly)
 docs/          로드맵
 ```
 

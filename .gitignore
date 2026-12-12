@@ -10,3 +10,5 @@ checkpoints/
 *.pt
 rust/target/
 Cargo.lock.bak
+web/solver-wasm/target/
+_site/
