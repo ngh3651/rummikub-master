@@ -43,8 +43,11 @@ with the end goal of a real-time coach that reads the phone game screen.
 **▶ https://ngh3651.github.io/rummikub-master/** (폰·PC 브라우저, 설치·로그인 없음)
 
 * 학습한 AI(`models/m3_v2.npz`) 또는 그리디 봇과 1:1. 106장, 조커 2장, 첫 등록 30점.
-* 타일을 눌러 고르고(여러 장 가능) 옮길 곳의 **+**를 누르는 방식. 테이블 묶음을 쪼개고 다시 붙이는 재배치도 됩니다.
-  완료를 누르면 엔진이 규칙을 검사합니다. **AI 추천** 버튼은 학습한 AI가 내 자리라면 무엇을 할지와 예상 승률을 보여 줍니다.
+* 타일을 **끌어다** 묶음·빈 테이블·내 패에 놓는 방식(손가락·마우스). 눌러서 여러 장 골라 함께 끌거나 **+**를 눌러도 됩니다.
+  테이블 묶음을 쪼개고 다시 붙이는 재배치도 되고, 완료를 누르면 엔진이 규칙을 검사합니다.
+* **AI 추천**: 학습한 AI가 내 자리라면 무엇을 할지와 예상 승률. **단계별로 보기**를 누르면 지금 테이블에서 추천 배치까지
+  "어느 묶음(또는 내 패)에서 무엇을 빼서 어디에 놓는지"를 한 단계씩 보여 주며 따라 놓습니다
+  (`src/rummikub/moves.py`: 그대로 남는 타일이 가장 많도록 묶음을 짝지은 뒤 남은 이동을 나열).
 * **서버 없이 기기에서 계산**: 같은 파이썬 규칙 엔진을 [Pyodide](https://pyodide.org)로 돌리고, 정확한 솔버는 Rust 코어를
   WebAssembly로 컴파일해 씁니다(`web/solver-wasm`, Python 기준 구현과 4,568개 사례에서 결과 100% 일치를 CI가 확인).
   가치망의 행렬 곱은 JavaScript가 맡아 NumPy 없이 동작하고, 학습 때와 같은 수를 두는지 `tests/test_lite.py`가 확인합니다.
@@ -128,6 +131,7 @@ src/rummikub/
   train.py     자기대국 + TD(λ) 학습 루프 (멀티프로세스, 재개 가능)
   lite.py      NumPy 없는 같은 AI (브라우저용)
   play.py      사람 vs AI 세션 (규칙 검사, 테이블 배치 유지, AI 추천)
+  moves.py     "테이블 전 → 후"를 사람이 따라 할 이동 단계로 (베타의 단계별 추천)
   arena.py     대전·승률·신뢰구간 (멀티프로세스)
   coach/       실시간 코치: board(격자) · rearrange(최소 끌기 ILP) · steps(한 장씩 안내) · tracker(화면 확인)
                · advisor(추천+시간) · session(상태 기계) · capture(adb/창 캡처) · vision/(인식·교정·합성 화면)

@@ -17,6 +17,7 @@ from . import solver
 from .agents import GreedyAgent
 from .game import Action, GameState, Rules
 from .lite import LiteValueAgent
+from .moves import RACK, describe, plan_moves
 from .sets import Placed
 from .tiles import (
     COLOR_NAMES,
@@ -255,5 +256,9 @@ class Session:
                 else:
                     arr = self.layout + [sorted(s, key=_sort_key) for s in solver.arrange(S) or []]
                 item["table"] = [_placed_json(s) for s in arr]
+                old = [[t for t, _ in s] for s in self.layout]
+                plan = plan_moves(old, [[t for t, _ in s] for s in arr])
+                item["steps"] = [{"tiles": m.tiles, "src": m.src, "dst_old": m.dst_old, "dst_new": m.dst_new,
+                                  "text": text} for m, text in zip(plan.moves, describe(plan, old))]
             options.append(item)
         return json.dumps({"ok": True, "options": options})
