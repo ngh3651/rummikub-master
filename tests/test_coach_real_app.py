@@ -65,6 +65,26 @@ def test_grid_reader_on_rendered_screen(profile):
         assert sorted(tr.cell for tr in read.rack_tiles)[:3] == [(0, 0), (0, 1), (0, 2)]
 
 
+def test_table_zoom_and_wider_rack(profile):
+    """The app zooms the table and widens the rack; the reader must not depend on either."""
+    from dataclasses import replace
+
+    W, H = 2340, 1080
+    T = parse_tiles
+    # drawn 1.24x bigger on a 4 x 16 lattice (as in 2-player games) and an 11-column rack
+    x0, y0 = 340 / W, 40 / H
+    zoomed = replace(profile, board=(x0, y0, x0 + 16 * 103.6 / W, y0 + 4 * 157.9 / H), board_grid=(4, 16),
+                     rack=((1168 - 5.5 * 103) / W, 800 / H, (1168 + 5.5 * 103) / W, 1078 / H), rack_grid=(2, 11))
+    board = Board.from_sets(4, 16, [(0, 7, T("B11 B12 B13")), (1, 6, T("R11 R12 J")), (3, 2, T("K5 K6 K7 K8"))])
+    rack = T("K6 R7 B11 K10 R4 K5 Y13 Y3 R2 Y10 B13 R6 B3 Y1 J R1 B2")
+    rec = Recognizer(profile, synthetic_templates(profile))
+    read = rec.read(np.asarray(render(ScreenState(board, rack, active=None), zoomed, W)))
+    assert read.rack == counts_from_tiles(rack)
+    assert (read.board.rows, read.board.cols) == (4, 16)
+    assert sorted(tuple(s.tiles) for s in read.board.sets()) == sorted(tuple(s.tiles) for s in board.sets())
+    assert not read.dragging
+
+
 def test_turn_ring(profile, templates):
     W, H = 2340, 1080
     rec = Recognizer(profile, templates)
@@ -100,3 +120,15 @@ def test_real_screenshots(labels, profile, templates, scale):
         assert read.hand_sizes == entry["hand_sizes"], name
         assert read.pool_size == entry["pool"], name
         assert not read.warnings, name
+
+
+def test_wrong_digit_labels_are_dropped():
+    """Self-labelled digits (from the game's own arithmetic) can be wrong; outliers go."""
+    from rummikub.coach.vision.calibrate import _clean_by_class
+
+    rng = np.random.default_rng(0)
+    six, nine = rng.normal(size=864), rng.normal(size=864)
+    noisy = lambda base: (base + 0.3 * rng.normal(size=864)) / np.linalg.norm(base)  # noqa: E731
+    ex = [(6, noisy(six)) for _ in range(10)] + [(9, noisy(nine)) for _ in range(10)] + [(9, noisy(six))]
+    kept = _clean_by_class(ex)
+    assert len(kept) == 20 and all(d == 6 for d, g in kept if np.dot(g, six) > np.dot(g, nine))

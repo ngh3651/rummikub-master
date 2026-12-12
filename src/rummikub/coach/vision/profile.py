@@ -61,6 +61,14 @@ class ScreenProfile:
     ring_min_frac: float = 0.5
     timer_mode: str = "bar"                     # "bar": filled fraction; "avatar": seconds inside the avatar
     pool: Optional[Box] = None                  # digits of the number of tiles left to draw
+    # --- lattices that move (detect="lattice") ---------------------------------------------
+    # The app zooms the table (bigger tiles when there are few players / few tiles) and
+    # widens the rack when it fills up. The table lattice is then found on every frame from
+    # the tiles themselves; only the shape of a cell relative to a tile is fixed.
+    lattice_ratio: tuple[float, float] = (0.7311, 1.1123)  # table cell pitch (x, y) / tile height
+    tile_ratio: float = 0.70                    # tile width / tile height
+    rack_area: Optional[Box] = None             # widest the rack gets (lattice mode)
+    rack_pitch: float = 0.0                     # rack column pitch / screen width (lattice mode)
     notes: str = ""
 
     def to_json(self) -> str:
@@ -71,7 +79,7 @@ class ScreenProfile:
         d = json.loads(text)
         for k in ("board", "rack", "timer", "board_grid", "rack_grid", "face_rgb", "highlight_rgb",
                   "count_rgb", "count_area", "timer_rgb", "glyph_band", "presence_band", "ring_band",
-                  "ring_angles", "ring_bg_rgb", "pool"):
+                  "ring_angles", "ring_bg_rgb", "pool", "lattice_ratio", "rack_area"):
             if d.get(k) is not None:
                 d[k] = tuple(d[k])
         d["panels"] = [tuple(p) for p in d.get("panels", [])]

@@ -10,6 +10,10 @@ size and the pool size. The screenshots themselves stay out of the repository.
     # also write the glyph templates the live coach loads
     python scripts/coach_real_app.py --shots DIR --out profiles/rummikub_app_templates.npz
 
+    # add digits from a screen recording (frames: ffmpeg -i game.mp4 -vf fps=2 frames/%04d.png),
+    # labelled by the game itself: pool = 106 - table - racks, seconds count down by one
+    python scripts/coach_real_app.py --shots DIR --frames frames --fps 2 --out ...
+
 Leave-one-out: every tile is read with templates built from all *other* tiles (every
 copy of the same tile - on another screenshot or downscaled - is left out too), at the
 full resolution and at lower mirroring resolutions.
@@ -29,7 +33,7 @@ ROOT = os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, os.path.join(ROOT, "src"))
 
 from rummikub.coach.vision.calibrate import (  # noqa: E402
-    examples_from_shot, shot_cells, templates_from_shots)
+    digits_from_frames, examples_from_shot, shot_cells, templates_from_shots)
 from rummikub.coach.vision.profile import load_profile  # noqa: E402
 from rummikub.coach.vision.recognize import Recognizer  # noqa: E402
 from rummikub.tiles import format_tile as tile_str  # noqa: E402
@@ -60,6 +64,8 @@ def main() -> None:
     ap.add_argument("--out", help="write glyph templates here")
     ap.add_argument("--font", default=FONT if os.path.exists(FONT) else None,
                     help="system font for digits not seen on any screenshot yet")
+    ap.add_argument("--frames", help="folder of frames from a screen recording (self-labelled digits)")
+    ap.add_argument("--fps", type=float, default=2.0, help="frame rate the frames were extracted at")
     args = ap.parse_args()
 
     with open(args.labels, encoding="utf-8") as f:
@@ -77,6 +83,16 @@ def main() -> None:
         timer += s
         for p in problems:
             print("  !", p)
+    extra_c, extra_t = [], []
+    if args.frames:
+        first, _ = templates_from_shots(shots, profile, count_font=args.font, timer_font=args.font)
+        names = sorted(n for n in os.listdir(args.frames) if n.lower().endswith(".png"))
+        frames = ((i / args.fps, np.asarray(Image.open(os.path.join(args.frames, n)).convert("RGB")))
+                  for i, n in enumerate(names))
+        extra_c, extra_t, rep = digits_from_frames(frames, profile, first)
+        print("recording:", rep)
+        counts += extra_c
+        timer += extra_t
     for name, ex in (("tiles", tiles), ("rack-size digits", counts), ("seconds digits", timer)):
         ok, n, errors = leave_one_out(ex)
         print(f"leave-one-out {name}: {ok}/{n} ({100 * ok / max(1, n):.1f}%)")
@@ -88,7 +104,8 @@ def main() -> None:
             print(f"    {lab} read as {pred} x{len(ids)}" + ("  (only example of this label)" if single else ""))
 
     # ---- full read with templates from every screenshot
-    templates, report = templates_from_shots(shots, profile, count_font=args.font, timer_font=args.font)
+    templates, report = templates_from_shots(shots, profile, count_font=args.font, timer_font=args.font,
+                                             extra_counts=extra_c, extra_timer=extra_t)
     print("templates:", {k: v for k, v in report.items() if k != "problems"})
     rec = Recognizer(profile, templates)
     total_bad = 0
