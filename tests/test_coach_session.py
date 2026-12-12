@@ -63,3 +63,13 @@ def test_coached_turn_ends_with_a_legal_table():
     played = [a - b for a, b in zip(start, rack)]
     assert sum(played) >= 1
     assert "차례가 끝났어요" in show(1)
+
+
+def test_default_model_per_player_count():
+    import os
+
+    from rummikub.coach import default_model
+
+    assert os.path.basename(default_model(2)) == "m4.npz"
+    assert os.path.basename(default_model(4)) == "m3_v2.npz"
+    assert all(os.path.exists(default_model(n)) for n in (2, 3, 4))

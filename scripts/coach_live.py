@@ -25,6 +25,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from rummikub.agents.value import ValueAgent  # noqa: E402
 from rummikub.coach.capture import AdbScreencap, ScreenRegion  # noqa: E402
+from rummikub.coach import default_model  # noqa: E402
 from rummikub.coach.session import CoachConfig, CoachSession  # noqa: E402
 from rummikub.coach.vision.profile import ScreenProfile  # noqa: E402
 from rummikub.coach.vision.recognize import Recognizer, Templates  # noqa: E402
@@ -36,7 +37,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--profile", required=True)
     ap.add_argument("--templates", help="glyph templates (default: the one the profile names)")
-    ap.add_argument("--model", default=os.path.join(os.path.dirname(__file__), "..", "models", "m3_v2.npz"))
+    ap.add_argument("--model", help="value-net weights (default: the strongest for --players)")
     ap.add_argument("--players", type=int, default=2)
     ap.add_argument("--seat", type=int, default=0, help="which panel is you (profile order)")
     ap.add_argument("--turn-seconds", type=float, default=60)
@@ -51,7 +52,7 @@ def main() -> None:
         ap.error("the profile names no templates; pass --templates")
     templates = args.templates or os.path.join(os.path.dirname(os.path.abspath(args.profile)), profile.templates)
     rec = Recognizer(profile, Templates.load(templates))
-    coach = CoachSession(rec, ValueAgent(MLP.load(args.model)), Rules(num_players=args.players),
+    coach = CoachSession(rec, ValueAgent(MLP.load(args.model or default_model(args.players))), Rules(num_players=args.players),
                          CoachConfig(my_seat=args.seat, turn_seconds=args.turn_seconds))
     if args.source == "adb":
         src = AdbScreencap()
