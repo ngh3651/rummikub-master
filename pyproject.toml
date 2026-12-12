@@ -9,7 +9,7 @@ description = "Exact Rummikub engine and self-play agents (CPU-only)"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
-dependencies = []
+dependencies = ["numpy>=1.24"]
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]

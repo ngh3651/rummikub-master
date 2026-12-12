@@ -199,6 +199,11 @@ def make_agent(spec: str, seed: int = 0) -> Agent:
         return CasualAgent()
     if spec == "casual-plus":
         return CasualAgent(simple_rearrange=True)
+    if spec.startswith("value:"):
+        from ..mlp import MLP
+        from .value import ValueAgent
+
+        return ValueAgent(MLP.load(spec.split(":", 1)[1]), seed=seed)
     if spec.startswith("greedy-"):
         return GreedyAgent(spec.split("-", 1)[1])
     raise ValueError(f"unknown agent {spec!r}")
