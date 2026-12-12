@@ -14,7 +14,10 @@ with the end goal of a real-time coach that reads the phone game screen.
 * **Rust 코어** (`rust/`, PyO3): Python 구현과 한 줄씩 대응하는 이식. 무작위 4,500여 건 + 실전 국면에서
   가중치·선택한 수·배치까지 **100% 동일**함을 테스트로 보장. 상한(upper bound) 가지치기까지 더해
   실전 국면 한 번 풀기 평균 0.8ms, 4코어에서 **초당 270~430판** 자기대국
-* **기준 봇**: random, greedy-tiles, greedy-points + 좌석 순환·신뢰구간이 있는 병렬 대전 도구
+* **기준 봇**: random, greedy-tiles, greedy-points, 사람 흉내 봇(casual, casual-plus) + 좌석 순환·신뢰구간이
+  있는 병렬 대전 도구
+* **숨은 패 확률 v0** (`belief.py`): 타일별 "다음에 뽑을 확률 / 더미에 남아 있을 확률 / 상대별 보유 확률"
+  (정확한 초기하분포, 시뮬레이션 대조 테스트). 학습형 믿음 모델로 확장 예정
 
 | 대전 (2,000판, 좌석 순환) | 결과 (95% 신뢰구간) |
 |---|---|
@@ -54,6 +57,7 @@ src/rummikub/
   tiles.py     타일 인코딩 (53종: 4색 × 1~13 + 조커)
   sets.py      그룹/런 유효성
   solver.py    정확한 배치 솔버 (최대 가중치 합법 수, 등록 30점, 배치 복원)
+  belief.py    안 보이는 타일의 위치 확률
   game.py      게임 진행, 관측(내가 볼 수 있는 정보만), 점수
   agents/      기준 봇 (측정용)
   arena.py     대전·승률·신뢰구간 (멀티프로세스)
