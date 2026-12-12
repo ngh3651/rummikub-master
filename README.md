@@ -60,6 +60,34 @@ with the end goal of a real-time coach that reads the phone game screen.
 
 로드맵과 설계 근거: [docs/ROADMAP.md](docs/ROADMAP.md)
 
+## 개발 중: 폰 화면을 읽는 실시간 코치 (M6 프로토타입)
+
+공식 앱 화면을 PC로 미러링(`scrcpy`)해 읽고, **내 차례가 되면 무엇을 낼지 추천한 뒤 타일을 한 장씩 어디로
+옮길지 안내**합니다. 한 단계를 화면에서 확인해야 다음 단계를 보여 주고, 다르게 옮기면 그 상태에서 다시 계산합니다.
+설계·조사·측정: [docs/COACH.md](docs/COACH.md)
+
+```
+추천: 내기: 검정 9, 파랑 9 · 예상 승률 50.7% · 3단계 (~15초)
+비슷한 수: 먹기(타일 한 장 가져오기) 50.2%
+1/3. 내 패의 검정 9를 빈 곳(위에서 1번째 줄 가운데)에 놓으세요
+좋아요 (1/3)
+2/3. 내 패의 파랑 9를 검정 9 오른쪽에 붙이세요
+좋아요 (2/3)
+3/3. '노랑 9-10-11-12' 묶음의 노랑 9를 '9 그룹(검정·파랑)' 오른쪽 끝에 붙이세요
+다 됐어요! 이제 차례 끝내기를 누르세요
+```
+
+* **끌기 횟수가 가장 적은 재배치**: 같은 타일을 내는 배치 중 사람이 가장 적게 끌어도 되는 배치를 정수계획법(HiGHS)으로
+  고른다. 런을 한 장 빼서 둘로 쪼개기, 조커 자리 바꾸기, 격자 칸·여백까지 반영. 국면당 중앙값 0.01초.
+* **시간 인식**: 후보마다 AI 승률과 예상 소요 시간을 같이 계산해, 남은 시간 안에 끝나기 어려우면 간단한 수를 같이 보여 준다.
+* **화면 인식**: 템플릿 매칭 + 규칙 교정(세트 유효성, 타일당 2장). 망가뜨린 합성 화면 4,124타일에서 99.85%,
+  차례·타이머·상대 장수 포함 한 장에 약 50ms. 실제 앱은 사용자 스크린샷으로 프로필을 만들면 붙는다.
+
+```bash
+pip install -e ".[coach]"
+python scripts/coach_demo.py --seed 3 --my-turns 4 --deviate --out runs/coach_demo   # 폰 없이 합성 화면으로 전체 흐름
+```
+
 ## 빠른 시작
 
 ```bash
@@ -101,11 +129,13 @@ src/rummikub/
   lite.py      NumPy 없는 같은 AI (브라우저용)
   play.py      사람 vs AI 세션 (규칙 검사, 테이블 배치 유지, AI 추천)
   arena.py     대전·승률·신뢰구간 (멀티프로세스)
+  coach/       실시간 코치: board(격자) · rearrange(최소 끌기 ILP) · steps(한 장씩 안내) · tracker(화면 확인)
+               · advisor(추천+시간) · session(상태 기계) · capture(adb/창 캡처) · vision/(인식·교정·합성 화면)
 rust/          같은 솔버의 Rust 이식 (PyO3, maturin)
 tests/         브루트포스 대조, 규칙 테스트, Python↔Rust 대조
 models/        학습된 가중치
 web/           브라우저 베타 (UI, Pyodide 워커, solver-wasm = Rust 솔버 → WebAssembly)
-docs/          로드맵
+docs/          로드맵, 코치 설계(COACH.md)
 ```
 
 ## 참고 문헌
