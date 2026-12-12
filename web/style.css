@@ -84,6 +84,22 @@ main { flex: 1; overflow: auto; padding: 10px 10px 4px; }
 .tile.fresh { box-shadow: 0 0 0 3px var(--new), 0 3px 6px rgba(0,0,0,.25); }
 .tile.mine { outline: 2px solid #22c55e; outline-offset: -3px; }
 .tile.locked { cursor: default; }
+.tile { touch-action: none; }
+.tile.dragging { opacity: .3; }
+.tile.hl-src { box-shadow: 0 0 0 3px var(--sel), 0 3px 6px rgba(0,0,0,.25); animation: bob 1s ease-in-out infinite; }
+.tile.hl-dst { box-shadow: 0 0 0 3px var(--new), 0 3px 6px rgba(0,0,0,.25); }
+@keyframes bob { 50% { transform: translateY(-5px); } }
+#ghost { position: fixed; z-index: 50; pointer-events: none; display: flex; gap: 2px; transform: scale(1.08); filter: drop-shadow(0 8px 10px rgba(0,0,0,.45)); }
+#ghost .tile { animation: none; }
+.set.dest { outline: 3px dashed var(--new); outline-offset: 2px; }
+.set.drop-ok, .rack.drop-ok { outline: 3px solid var(--sel); outline-offset: 2px; }
+.set.newzone { background: transparent; }
+.set .tag { font-size: 13px; color: var(--new); font-weight: 800; padding: 0 2px; }
+.guide { background: #0c4a6e; border: 1px solid #38bdf8; border-radius: 12px; padding: 8px 10px; margin-bottom: 8px; }
+.guide .gtitle { font-size: 12px; color: #bae6fd; }
+.guide .gtext { font-size: 15px; font-weight: 700; margin: 4px 0 6px; line-height: 1.4; }
+.guide .gbtns { display: flex; gap: 6px; flex-wrap: wrap; }
+.guide button.primary { background: #38bdf8; color: #082f49; }
 .tile.back { background: linear-gradient(135deg, #f97316, #c2410c); border-color: #9a3412; }
 
 .status { min-height: 1.4em; padding: 6px 2px; font-size: 14px; color: #fef9c3; }
