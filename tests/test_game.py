@@ -3,7 +3,7 @@ import random
 import pytest
 
 from rummikub import solver
-from rummikub.agents import GreedyAgent, RandomAgent
+from rummikub.agents import CasualAgent, GreedyAgent, RandomAgent
 from rummikub.game import Action, GameState, IllegalMove, Rules, play_game
 from rummikub.tiles import NUM_TYPES, counts_from_tiles, parse_tiles
 
@@ -22,7 +22,7 @@ def test_deal():
 @pytest.mark.parametrize("n", [2, 3, 4])
 def test_full_games_keep_invariants(n):
     rng = random.Random(n)
-    agents = [GreedyAgent("tiles"), RandomAgent(seed=1), GreedyAgent("points"), RandomAgent(seed=2)][:n]
+    agents = [GreedyAgent("tiles"), CasualAgent(simple_rearrange=True), CasualAgent(), RandomAgent(seed=2)][:n]
     for seed in range(6):
         g = GameState.new(Rules(num_players=n), seed=seed, first_player=rng.randrange(n))
         while not g.done:
