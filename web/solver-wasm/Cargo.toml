@@ -1,0 +1,19 @@
+[package]
+name = "rummikub_solver_wasm"
+version = "0.1.0"
+edition = "2021"
+description = "The rummikub_core solver compiled to WebAssembly for the browser beta"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+rummikub_core = { path = "../../rust", default-features = false }
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = 3
+panic = "abort"
