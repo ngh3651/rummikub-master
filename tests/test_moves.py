@@ -21,8 +21,13 @@ def replay(old_sets, plan, n_targets):
     rack_used = Counter()
     for m in plan.moves:
         c = Counter(m.tiles)
+        if m.to_rack:
+            assert not (c - sets[m.src])
+            sets[m.src] -= c
+            rack_used.subtract(c)
+            continue
         if m.src == RACK:
-            rack_used += c
+            rack_used.update(c)
         else:
             assert not (c - sets[m.src]), "moved a tile that is not there"
             sets[m.src] -= c
@@ -40,8 +45,11 @@ def check(old_sets, target_sets):
     got = sorted(tuple(sorted(c.elements())) for c in sets + list(new.values()) if c)
     want = sorted(tuple(sorted(s)) for s in target_sets)
     assert got == want
-    assert rack_used == sum((Counter(s) for s in target_sets), Counter()) - sum(
-        (Counter(s) for s in old_sets), Counter())
+    tgt_total = sum((Counter(s) for s in target_sets), Counter())
+    old_total = sum((Counter(s) for s in old_sets), Counter())
+    rack_used.subtract(tgt_total)
+    rack_used.update(old_total)
+    assert all(v == 0 for v in rack_used.values())
     assert len(describe(plan, old_sets)) == len(plan.moves)
     return plan
 
@@ -57,6 +65,24 @@ def test_simple_extend_and_split():
     text = describe(p, old)
     assert "빨강 3~6" in text[0] and "빨강 6" in text[0] and "새 묶음 ①" in text[0]
     assert text[1].startswith("내 패에서")
+
+
+def test_follow_along_replans_after_any_move():
+    """The beta re-plans after each move the person makes, also when they deviate."""
+    old = [T("R3 R4 R5 R6"), T("K7 B7 Y7")]
+    target = [T("R3 R4 R5"), T("K7 B7 Y7"), T("R6 K6 B6")]
+    # person did part of a step: R6 already in a new set with K6
+    p = check([T("R3 R4 R5"), T("K7 B7 Y7"), T("R6 K6")], target)
+    assert [m.tiles for m in p.moves] == [T("B6")]
+    # person put a wrong rack tile (Y1) into the 7-group: it goes back first
+    p = check([T("R3 R4 R5 R6"), T("K7 B7 Y7 Y1")], target)
+    assert p.moves[0].to_rack and p.moves[0].tiles == T("Y1")
+    assert "내 패로 돌려놓기" in describe(p, [T("R3 R4 R5 R6"), T("K7 B7 Y7 Y1")])[0]
+    # person moved a table tile somewhere odd: R6 alone, then the plan brings it home
+    p = check([T("R3 R4 R5"), T("K7 B7 Y7"), T("R6")], target)
+    assert sum(len(m.tiles) for m in p.moves) == 2
+    # already there: nothing left to do
+    assert check(target, target).moves == []
 
 
 def test_particles():

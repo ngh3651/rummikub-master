@@ -105,6 +105,11 @@ def _tiles_of(counts: Sequence[int]) -> list[int]:
     return [t for t in range(NUM_TYPES) for _ in range(counts[t])]
 
 
+def _steps_json(old_sets, plan) -> list[dict]:
+    return [{"tiles": m.tiles, "src": m.src, "dst_old": m.dst_old, "dst_new": m.dst_new,
+             "to_rack": m.to_rack, "text": text} for m, text in zip(plan.moves, describe(plan, old_sets))]
+
+
 class Session:
     def __init__(self, predict: Optional[Callable] = None, opponent: str = "value",
                  seed: Optional[int] = None, human_first: Optional[bool] = None):
@@ -239,6 +244,17 @@ class Session:
                              "tiles": [format_tile(t) for t in self.last_ai_tiles]})
         return json.dumps({"ok": True})
 
+    def plan(self, sets_json: str, target_json: str) -> str:
+        """Moves from the table as it is on screen now to a target arrangement (re-planned
+        after every move the person makes, so the guide can follow along)."""
+        cur = [list(s) for s in json.loads(sets_json) if s]
+        tgt = [list(s) for s in json.loads(target_json) if s]
+        try:
+            plan = plan_moves(cur, tgt)
+        except AssertionError:  # a table tile went missing: cannot reach the target from here
+            return json.dumps({"ok": False, "steps": []})
+        return json.dumps({"ok": True, "steps": _steps_json(cur, plan)})
+
     def hint(self) -> str:
         """The value network's view of the human's options: top plays with win estimates."""
         g = self.g
@@ -258,7 +274,6 @@ class Session:
                 item["table"] = [_placed_json(s) for s in arr]
                 old = [[t for t, _ in s] for s in self.layout]
                 plan = plan_moves(old, [[t for t, _ in s] for s in arr])
-                item["steps"] = [{"tiles": m.tiles, "src": m.src, "dst_old": m.dst_old, "dst_new": m.dst_new,
-                                  "text": text} for m, text in zip(plan.moves, describe(plan, old))]
+                item["steps"] = _steps_json(old, plan)
             options.append(item)
         return json.dumps({"ok": True, "options": options})
