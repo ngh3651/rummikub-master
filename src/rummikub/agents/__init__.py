@@ -192,7 +192,16 @@ class CasualAgent(Agent):
 
 
 def make_agent(spec: str, seed: int = 0) -> Agent:
-    """Build an agent from a short name (used by multi-process runners)."""
+    """Build an agent from a short name (used by multi-process runners).
+
+    ``value:<model.npz>`` is the learned agent; ``search:<model.npz>[?k=4&d=16]`` the
+    same network with decision-time search. See ``styles.py`` for the style bots.
+    """
+    from .styles import make_style
+
+    style = make_style(spec, seed=seed)
+    if style is not None:
+        return style
     if spec == "random":
         return RandomAgent(seed=seed)
     if spec == "casual":
@@ -201,9 +210,15 @@ def make_agent(spec: str, seed: int = 0) -> Agent:
         return CasualAgent(simple_rearrange=True)
     if spec.startswith("value:"):
         from ..mlp import MLP
+        from .search import parse_options
         from .value import ValueAgent
 
-        return ValueAgent(MLP.load(spec.split(":", 1)[1]), seed=seed)
+        path, opts = parse_options(spec.split(":", 1)[1])
+        return ValueAgent(MLP.load(path), seed=seed, hold_jokers=opts.get("hj", "0") == "1")
+    if spec.startswith("search:"):
+        from .search import make_search_agent
+
+        return make_search_agent(spec.split(":", 1)[1], seed=seed)
     if spec.startswith("greedy-"):
         return GreedyAgent(spec.split("-", 1)[1])
     raise ValueError(f"unknown agent {spec!r}")

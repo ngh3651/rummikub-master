@@ -1,4 +1,11 @@
-"""Train the M3 after-state value agent by self-play. Resumable: rerun to continue."""
+"""Train the after-state value agent by self-play. Resumable: rerun to continue.
+
+League training (M4), continuing from the M3 model, against a pool of earlier
+snapshots and a few style bots (tactician and greedy-tiles stay held out for evaluation):
+
+    python scripts/train_m3.py --out runs/m4 --init-weights models/m3_v2.npz \
+        --league-prob 0.5 --snapshot-every 20 --styles human75 hoarder joker-keeper
+"""
 
 import argparse
 import os
@@ -28,6 +35,13 @@ def main() -> None:
     ap.add_argument("--init-from", default=None, help="copy state.pkl from another run to start")
     ap.add_argument("--workers", type=int, default=0)
     ap.add_argument("--features", type=int, default=1, help="feature version for a new run (2 = + mobility)")
+    ap.add_argument("--init-weights", default="", help="start a new run from these weights (.npz)")
+    ap.add_argument("--league-prob", type=float, default=0.0, help="share of games against the opponent pool")
+    ap.add_argument("--snapshot-every", type=int, default=0, help="iterations between pool snapshots")
+    ap.add_argument("--styles", nargs="*", default=[], help="style bots allowed in the pool")
+    ap.add_argument("--style-share", type=float, default=0.25)
+    ap.add_argument("--eval-opponent", default="tactician")
+    ap.add_argument("--player-mix", type=int, nargs="+", default=[2, 2, 2, 3, 4])
     a = ap.parse_args()
     if a.init_from and not (Path(a.out) / "state.pkl").exists():
         import shutil
@@ -46,7 +60,10 @@ def main() -> None:
                 pickle.dump(st, f)
     cfg = TrainConfig(out=a.out, minutes=a.minutes, games_per_iter=a.games_per_iter,
                       eval_every=a.eval_every, eval_games=a.eval_games, epsilon=a.epsilon,
-                      workers=a.workers, lam=a.lam, lr=a.lr, features=a.features)
+                      workers=a.workers, lam=a.lam, lr=a.lr, features=a.features,
+                      init_weights=a.init_weights, league_prob=a.league_prob, snapshot_every=a.snapshot_every,
+                      style_opponents=tuple(a.styles), style_share=a.style_share,
+                      eval_opponent=a.eval_opponent, player_mix=tuple(a.player_mix))
     Trainer(cfg).run()
 
 
