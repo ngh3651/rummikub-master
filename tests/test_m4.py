@@ -140,3 +140,74 @@ def test_league_training_iteration(tmp_path):
         tr.run()
         assert tr.games == 4 and tr.games_by_n.get(2, 0) + tr.games_by_n.get(4, 0) == 4
         assert tr.games_by_n["league"] == 4 and len(tr.pool) == 2
+
+
+def test_pro_record_summary(tmp_path):
+    import importlib.util
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location(
+        "pro_record", Path(__file__).resolve().parents[1] / "scripts" / "pro_record.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    rows = [{"date": "2026-12-12", "players": "4", "level": "pro", "ai": "coach", "result": r,
+             "tiles_left": "0", "note": ""} for r in ("win", "loss", "loss", "win")]
+    out = mod.summary(rows)
+    assert "| pro | 4 | coach | 4 | 2 | 50%" in out and "25%" in out
+    assert mod.summary([]) == "no games recorded yet"
+    assert mod.load(tmp_path / "missing.csv") == []
+
+
+def test_calibration_fit_and_apply():
+    import math
+
+    from rummikub import calibration
+
+    rng = random.Random(0)
+    true = [0.3, 0.8, -0.6, 0.2, -0.9]
+    rows = []
+    for _ in range(8000):
+        v, o, m = rng.random() * 0.9 + 0.05, rng.randint(1, 14), rng.randint(1, 20)
+        z = sum(c * x for c, x in zip(true, calibration.features(v, o, m)))
+        rows.append((v, o, m, 1.0 if rng.random() < 1 / (1 + math.exp(-z)) else 0.0))
+    coef = calibration.fit(rows)
+    # the tile terms are correlated, so compare predicted probabilities, not coefficients
+    grid = [(v, o, m) for v in (0.2, 0.5, 0.8) for o in (1, 2, 5, 12) for m in (3, 10, 18)]
+    assert max(abs(calibration.apply(coef, *x) - calibration.apply(true, *x)) for x in grid) < 0.06
+    # same tile counts -> order of options is kept
+    assert calibration.apply(coef, 0.4, 1, 10) < calibration.apply(coef, 0.6, 1, 10)
+    # an older 4-coefficient fit (no 1/opp term) still applies
+    assert 0 < calibration.apply(true[:4], 0.5, 3, 10) < 1
+
+
+def test_beta_hint_uses_calibration():
+    from rummikub.play import Session
+
+    net = MLP(DIM_V2, (16, 8), seed=0)
+    pred = lambda X: net.predict(np.asarray(X, dtype=np.float32)).tolist()  # noqa: E731
+    coef = {"greedy": [-2.0, 1.0, 0.0, 0.0]}
+    sess = Session(predict=pred, opponent="greedy", seed=1, human_first=True, calibration=coef)
+    import json
+
+    opts = json.loads(sess.hint())["options"]
+    assert opts and all(o["calibrated"] for o in opts)
+    assert all(o["win"] < o["raw"] for o in opts)  # the -2 offset lowers every estimate
+    wins = [o["win"] for o in opts]
+    assert wins == sorted(wins, reverse=True)
+
+
+def test_beta_ai_estimate_uses_calibration():
+    import json
+
+    from rummikub.play import Session
+
+    net = MLP(DIM_V2, (16, 8), seed=0)
+    pred = lambda X: net.predict(np.asarray(X, dtype=np.float32)).tolist()  # noqa: E731
+    raw = Session(predict=pred, opponent="value", seed=3, human_first=True)
+    cal = Session(predict=pred, opponent="value", seed=3, human_first=True,
+                  calibration={"value": [-3.0, 1.0, 0.0, 0.0]})
+    for s in (raw, cal):
+        s.human_draw()
+        s.ai_move()
+    a, b = (json.loads(s.state())["ai_estimate"] for s in (raw, cal))
+    assert a is not None and b is not None and b < a

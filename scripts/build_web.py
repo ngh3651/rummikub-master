@@ -34,6 +34,7 @@ PY_FILES = [
     "rummikub/moves.py",
     "rummikub/agents/__init__.py",
     "rummikub/agents/candidates.py",
+    "rummikub/calibration.py",
     "rummikub_core.py",  # browser shim that forwards to solver.wasm
 ]
 WASM = ROOT / "web" / "solver-wasm" / "target" / "wasm32-unknown-unknown" / "release" / "rummikub_solver_wasm.wasm"
@@ -52,13 +53,17 @@ def export_model(npz: Path, out: Path) -> None:
     with open(out / "model.bin", "wb") as f:
         for p in params:
             f.write(p.tobytes())
-    (out / "model.json").write_text(json.dumps({"shapes": shapes, "source": npz.name}))
+    meta = {"shapes": shapes, "source": npz.name}
+    calib = npz.with_suffix(".calib.json")  # display correction per opponent (scripts/fit_calibration.py)
+    if calib.exists():
+        meta["calibration"] = json.loads(calib.read_text())["coef"]
+    (out / "model.json").write_text(json.dumps(meta))
 
 
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default="_site")
-    ap.add_argument("--model", default=str(ROOT / "models" / "m4.npz"))
+    ap.add_argument("--model", default=str(ROOT / "models" / "m5.npz"))
     ap.add_argument("--pyodide-dir", default=None, help=f"unpacked npm package pyodide@{PYODIDE_VERSION}")
     a = ap.parse_args()
     out = Path(a.out)

@@ -532,7 +532,11 @@ async function onHint() {
   setStatus("");
   render();
   const card = $("modalCard");
-  card.innerHTML = "<h2>AI 추천</h2><p class='muted'>학습한 AI가 내 자리라면 어떻게 할지와, AI가 보는 내 예상 승률이에요 (탐색 없이 한 수만 본 값이라 대략적이에요).</p>";
+  const calibrated = res.options.length && res.options[0].calibrated;
+  card.innerHTML = "<h2>AI 추천</h2><p class='muted'>학습한 AI가 내 자리라면 어떻게 할지와 내 예상 승률이에요. " +
+    (calibrated
+      ? "승률은 지금 상대와 실제로 수백 판 둬 본 결과로 보정했고, 추천대로 계속 둔다고 가정한 값이에요 (탐색 없이 한 수만 본 값이라 대략적이에요).</p>"
+      : "AI끼리 둔다고 가정한 값이라 대략적이에요.</p>");
   res.options.forEach((o, i) => {
     const d = document.createElement("div");
     d.className = "opt";

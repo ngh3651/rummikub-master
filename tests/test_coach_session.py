@@ -73,7 +73,7 @@ def test_default_model_per_player_count():
 
     from rummikub.coach import default_model
 
-    assert os.path.basename(default_model(2)) == "m4.npz"
+    assert os.path.basename(default_model(2)) == "m5.npz"
     assert os.path.basename(default_model(4)) == "m3_v2.npz"
     assert all(os.path.exists(default_model(n)) for n in (2, 3, 4))
 
