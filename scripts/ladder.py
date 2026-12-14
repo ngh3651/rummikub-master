@@ -20,10 +20,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from rummikub.ladder import markdown, rate, run_ladder  # noqa: E402
 from rummikub.solver import DEFAULT_BACKEND  # noqa: E402
 
-DEFAULT_AGENTS = ["m4=value:models/m4.npz", "m3_v2=value:models/m3_v2.npz", "tactician", "joker-keeper",
-                  "hoarder", "greedy-tiles", "greedy-points", "human75", "human50", "casual-plus"]
-# bots never used in training (marked with a dagger in the report)
-HELD_OUT = ["tactician", "joker-keeper", "greedy-tiles", "greedy-points", "human50", "casual-plus"]
+DEFAULT_AGENTS = ["m5=value:models/m5.npz", "m4=value:models/m4.npz", "m3_v2=value:models/m3_v2.npz",
+                  "tactician", "joker-keeper", "hoarder", "greedy-tiles", "greedy-points", "human75", "human50", "casual-plus"]
+# bots never used as training opponents, marked with a dagger in the report
+# (m5 added human50 and greedy-points to the training pool)
+HELD_OUT = ["tactician", "joker-keeper", "greedy-tiles", "casual-plus"]
 
 
 def main() -> None:

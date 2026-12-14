@@ -13,6 +13,7 @@ import json
 import random
 from typing import Callable, Optional, Sequence
 
+from . import calibration as _calibration
 from . import solver
 from .agents import GreedyAgent
 from .game import Action, GameState, Rules
@@ -112,8 +113,11 @@ def _steps_json(old_sets, plan) -> list[dict]:
 
 class Session:
     def __init__(self, predict: Optional[Callable] = None, opponent: str = "value",
-                 seed: Optional[int] = None, human_first: Optional[bool] = None):
+                 seed: Optional[int] = None, human_first: Optional[bool] = None,
+                 calibration: Optional[dict] = None):
         self.rng = random.Random(seed)
+        # per-opponent display correction of the network's estimate (rummikub.calibration)
+        self.calibration = calibration or {}
         if human_first is None:
             human_first = self.rng.random() < 0.5
         self.rules = Rules(num_players=2)
@@ -228,7 +232,10 @@ class Session:
         obs = g.observation(AI)
         if isinstance(self.ai, LiteValueAgent):
             scored = self.ai.evaluate(obs)
-            self.ai_estimate, choice = scored[0]
+            v, choice = scored[0]
+            # same correction as the hints (AI-vs-AI fit), so both numbers tell one story
+            coef = self.calibration.get("value")
+            self.ai_estimate = _calibration.apply(coef, v, total(g.hands[HUMAN]), total(g.hands[AI])) if coef else v
             act = Action.draw() if choice is None else Action.put(choice)
         else:
             act = self.ai.act(obs)
@@ -263,8 +270,11 @@ class Session:
         agent = LiteValueAgent(self.predict, version=2, seed=g.turn)
         scored = agent.evaluate(g.observation(HUMAN))
         options = []
+        coef = self.calibration.get(self.opponent)
+        opp_tiles, mine = total(g.hands[AI]), total(g.hands[HUMAN])
         for v, S in scored[:4]:
-            item = {"win": v, "draw": S is None}
+            win = _calibration.apply(coef, v, opp_tiles, mine) if coef else v
+            item = {"win": win, "raw": v, "calibrated": bool(coef), "draw": S is None}
             if S is not None:
                 item["tiles"] = [_tile_json(t) for t in _tiles_of(S)]
                 if g.melded[HUMAN]:

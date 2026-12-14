@@ -52,6 +52,7 @@ self.rkSolve = (mand, opt, wflat, minPoints) => {
 
 async function loadModel() {
   const meta = await (await fetch("model/model.json")).json();
+  self.calibJSON = JSON.stringify(meta.calibration || null);
   const buf = await (await fetch("model/model.bin")).arrayBuffer();
   const all = new Float32Array(buf);
   layers = [];
@@ -93,9 +94,13 @@ assert solver.DEFAULT_BACKEND == "rust", "WebAssembly solver not active"
 def _predict(X):
     return js.mlpPredict(to_js(X)).to_py()
 
+import json as _json
+_calibration = _json.loads(str(js.calibJSON))
+
 def new_session(opponent, seed, human_first):
     # the network is always loaded: it plays as "value" and gives hints against either opponent
-    return Session(predict=_predict, opponent=opponent, seed=seed, human_first=human_first)
+    return Session(predict=_predict, opponent=opponent, seed=seed, human_first=human_first,
+                   calibration=_calibration)
 new_session
 `);
 }
