@@ -9,6 +9,8 @@
 #
 # Stop it: Actions tab > "nightly training" > Disable workflow, or set the repository
 # variable NIGHTLY_TRAINING to "off". Run it now: Run workflow (choose variants/minutes).
+# A scheduled run does nothing when a training run on main started in the previous 20
+# hours (say one started by hand that evening), so the nightly budget stays one run a day.
 # A pull request that changes the training setup runs every step for 2 minutes instead,
 # without touching the release.
 name: nightly training
@@ -53,12 +55,24 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      actions: read
     outputs:
+      skip: ${{ steps.recent.outputs.skip }}
       variants: ${{ steps.plan.outputs.variants }}
       minutes: ${{ steps.plan.outputs.minutes }}
       deals: ${{ steps.plan.outputs.deals }}
       train_timeout: ${{ steps.plan.outputs.train_timeout }}
     steps:
+      - id: recent
+        name: Skip a scheduled run if a training run on main started in the last 20 hours
+        if: github.event_name == 'schedule'
+        run: |
+          since=$(date -u -d '20 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          n=$(gh api "repos/$GH_REPO/actions/workflows/train-nightly.yml/runs?branch=main&per_page=30" --jq "[.workflow_runs[]
+                | select(.id != ${{ github.run_id }} and .event != \"pull_request\" and .created_at >= \"$since\"
+                         and (.status != \"completed\" or .conclusion == \"success\"))] | length")
+          echo "training runs on main since $since: $n"
+          if [ "$n" -gt 0 ]; then echo "skip=true" >> "$GITHUB_OUTPUT"; else echo "skip=false" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -80,6 +94,7 @@ jobs:
 
   train:
     needs: plan
+    if: needs.plan.outputs.skip != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 350
     permissions:
@@ -134,7 +149,7 @@ jobs:
 
   report:
     needs: [plan, train]
-    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.skip != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
