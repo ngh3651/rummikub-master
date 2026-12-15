@@ -3,8 +3,10 @@
     "Variants trained every night on GitHub Actions (.github/workflows/train-nightly.yml, PLAN_V2 stage 3).",
     "One runner per variant. Each continues from its own checkpoint in the 'training-nightly' pre-release;",
     "a variant with a new name starts over from defaults.init_weights. Options: rummikub.train.TrainConfig.",
-    "Keep this list at 4 variants or fewer: the nightly budget is about 4 runners for about 5 hours."
+    "Keep this list at 4 variants or fewer: the nightly budget is about 4 runners for about 5 hours.",
+    "generation: bump it to start every variant over (older checkpoints and history rows are then ignored)."
   ],
+  "generation": 1,
   "defaults": {
     "init_weights": "models/m5.npz",
     "games_per_iter": 64,
