@@ -18,6 +18,13 @@ from another generation is ignored, so bumping it starts every variant over. Eve
 variant is measured on the same deals (fixed seeds), so two variants can be
 compared deal by deal. The 2-player matches use the duplicate format (every deal twice,
 racks swapped); the 4-player match is plain games with the first seat rotating.
+
+The result of every game is kept (``results``, one character per game, see
+``encode_scores``), and the report compares every variant with the reference model
+on the same deals: the mean of the per-deal differences and its 95% interval. With
+split draws each seat gets the same tiles whatever the other seat does, so two
+similar models facing the same deal mostly end the same way, and the paired
+difference is far less noisy than two separate win rates.
 """
 
 from __future__ import annotations
@@ -27,6 +34,7 @@ import csv
 import datetime as dt
 import hashlib
 import json
+import math
 import os
 import pickle
 import subprocess
@@ -153,8 +161,20 @@ def cmd_train(a) -> None:
           f"({(tr.games - before) / max(1e-9, night['minutes'] / 60):.0f}/hour), {tr.games} in total", flush=True)
 
 
+EVAL_FORMAT = 2       # 2: every game's result is stored (a cached reference without them is measured again)
+SCORE_CHARS = "0123456789abc"   # a game's result for the measured model in twelfths: ties split 1/2, 1/3, 1/4
+
+
+def encode_scores(xs) -> str:
+    return "".join(SCORE_CHARS[round(x * 12)] for x in xs)
+
+
+def decode_scores(s: str) -> list[float]:
+    return [SCORE_CHARS.index(c) / 12 for c in s]
+
+
 def eval_key(conf: dict, deals: int) -> str:
-    return hashlib.sha256(json.dumps([conf["eval"], deals], sort_keys=True).encode()).hexdigest()[:12]
+    return hashlib.sha256(json.dumps([conf["eval"], deals, EVAL_FORMAT], sort_keys=True).encode()).hexdigest()[:12]
 
 
 def measure(agent: str, conf: dict, deals: int, workers=None) -> dict:
@@ -164,14 +184,16 @@ def measure(agent: str, conf: dict, deals: int, workers=None) -> dict:
         r = run_duplicate_parallel([agent, opp], deals, seed=ev["seed"] + k * 1_000_000, workers=workers)
         lo, hi = r.interval()
         out["two_player"][opp] = {"deals": deals, "win": round(r.win_rate, 4), "lo": round(lo, 4),
-                                  "hi": round(hi, 4), "turns": round(r.mean_turns, 1)}
+                                  "hi": round(hi, 4), "turns": round(r.mean_turns, 1),
+                                  "results": encode_scores(r.game_scores)}
     opp = ev["four_player"]
     games = 2 * deals
     r = run_match_parallel([agent, opp, opp, opp], games, Rules(num_players=4),
                            seed=ev["seed"] + 50_000_000, workers=workers)
     lo, hi = wilson(r.wins[0], games)
     out["four_player"] = {"opponent": opp, "games": games, "win": round(r.wins[0] / games, 4),
-                          "lo": round(lo, 4), "hi": round(hi, 4), "turns": round(r.mean_turns, 1)}
+                          "lo": round(lo, 4), "hi": round(hi, 4), "turns": round(r.mean_turns, 1),
+                          "results": encode_scores(r.game_scores)}
     return out
 
 
@@ -234,6 +256,29 @@ def _cell(r: dict) -> str:
     return f"{r['win']:.1%} ({r['lo']:.1%}~{r['hi']:.1%})"
 
 
+def paired_difference(a: dict, b: dict, per_deal: int) -> tuple[float, float, float] | None:
+    """Mean of ``a`` minus ``b`` over the same deals and its 95% interval, from the stored
+    results; ``per_deal`` games make one unit (2 for the duplicate format). None when
+    the two were not measured on the same games."""
+    ra, rb = a.get("results"), b.get("results")
+    if not ra or not rb or len(ra) != len(rb) or len(ra) < 2 * per_deal:
+        return None
+    xa, xb = decode_scores(ra), decode_scores(rb)
+    d = [(sum(xa[i:i + per_deal]) - sum(xb[i:i + per_deal])) / per_deal for i in range(0, len(xa), per_deal)]
+    n = len(d)
+    m = sum(d) / n
+    half = 1.96 * math.sqrt(sum((x - m) ** 2 for x in d) / (n - 1) / n)
+    return m, m - half, m + half
+
+
+def _diff_cell(p) -> str:
+    if p is None:
+        return "-"
+    m, lo, hi = p
+    text = f"{100 * m:+.1f}%p ({100 * lo:+.1f}~{100 * hi:+.1f})"
+    return f"**{text}**" if lo > 0 or hi < 0 else text
+
+
 def report(evals: list[dict], date: str) -> str:
     """A markdown page (Korean, it is shown on the release) with one row per model."""
     if not evals:
@@ -256,6 +301,23 @@ def report(evals: list[dict], date: str) -> str:
     lines += ["", f"2인은 같은 패를 자리 바꿔 두 번 두는 방식으로 {d}패({2 * d}판), "
               f"4인은 {four['games']}판입니다. 괄호는 95% 신뢰구간입니다. "
               "모델 파일과 체크포인트는 이 릴리스의 첨부 파일에 있습니다.", ""]
+    ref = next((e for e in evals if "games" not in e), None)
+    others = [e for e in evals if "games" in e]
+    if ref is not None and others:
+        lines += [f"## {ref['name']}와 같은 패로 비교", "",
+                  f"각 모델의 결과에서 같은 패, 같은 뽑기 순서로 둔 {ref['name']}의 결과를 패마다 빼고 평균했습니다. "
+                  f"+는 {ref['name']}보다 낫다는 뜻입니다. 괄호는 95% 구간이고, "
+                  "굵은 칸은 구간에 0이 들어가지 않아 차이가 확실한 칸입니다.", "",
+                  "| " + " | ".join(["모델"] + [_label(o) for o in opps] + [f"{four['opponent']} 셋과 4인"]) + " |",
+                  "|" + "---|" * (len(opps) + 2)]
+        for e in others:
+            same = e.get("key") == ref.get("key")
+            row = [f"**{e['name']}**"]
+            row += [_diff_cell(paired_difference(e["two_player"][o], ref["two_player"][o], 2)
+                               if same and o in e["two_player"] and o in ref["two_player"] else None) for o in opps]
+            row.append(_diff_cell(paired_difference(e["four_player"], ref["four_player"], 1) if same else None))
+            lines.append("| " + " | ".join(row) + " |")
+        lines.append("")
     return "\n".join(lines)
 
 

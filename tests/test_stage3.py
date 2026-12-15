@@ -224,11 +224,14 @@ def test_nightly_report_and_history(tmp_path):
     import json
 
     nightly = _nightly()
-    cell = {"deals": 2, "win": 0.75, "lo": 0.5, "hi": 1.0, "turns": 60.0}
-    four = {"opponent": "greedy-tiles", "games": 4, "win": 0.5, "lo": 0.15, "hi": 0.85, "turns": 70.0}
+    cell = {"deals": 2, "win": 0.75, "lo": 0.5, "hi": 1.0, "turns": 60.0, "results": "cc6c"}
+    four = {"opponent": "greedy-tiles", "games": 4, "win": 0.5, "lo": 0.15, "hi": 0.85, "turns": 70.0,
+            "results": "0c0c"}
     two = {"greedy-tiles": cell, "hoarder99": cell, "value:models/m5.npz?t=24&det=1": cell}
+    ref_two = dict(two, hoarder99=dict(cell, results="c0c0"))        # per deal the variant scores +0.5, +0.25 more
     (tmp_path / "ev").mkdir()
-    (tmp_path / "ev" / "reference.json").write_text(json.dumps({"name": "m5", "two_player": two, "four_player": four}))
+    (tmp_path / "ev" / "reference.json").write_text(json.dumps({"name": "m5", "two_player": ref_two,
+                                                                "four_player": four}))
     (tmp_path / "ev" / "signal.json").write_text(json.dumps(
         {"name": "signal", "games": 1234, "commit": "abc", "night": {"games": 1000, "minutes": 60, "games_per_hour": 1000},
          "two_player": two, "four_player": four}))
@@ -240,6 +243,10 @@ def test_nightly_report_and_history(tmp_path):
     text = (tmp_path / "report.md").read_text()
     assert "| **m5** | 기준 | - |" in text and "| **signal** | 1,234 | 1,000판 (1,000/시간) |" in text
     assert "참는 봇 2인" in text and "m5와 2인" in text and "75.0% (50.0%~100.0%)" in text
+    # the paired comparison with the reference: same results -> 0; +0.5 and +0.25 -> +37.5%p, interval above 0
+    assert "## m5와 같은 패로 비교" in text
+    assert ("| **signal** | +0.0%p (+0.0~+0.0) | **+37.5%p (+13.0~+62.0)** | +0.0%p (+0.0~+0.0) "
+            "| +0.0%p (+0.0~+0.0) |") in text
     rows = list(csv.DictReader(hist.open()))
     assert [r["date"] for r in rows] == ["2026-12-16", "2026-12-17"] and rows[0]["name"] == "signal"
     assert rows[0]["generation"] == str(nightly.load_config()["generation"])
@@ -334,3 +341,24 @@ def test_exploiter_plays_the_learner_and_joins_the_pool(tmp_path):
     assert header.endswith("exploit_games,exploit_loss") and row.split(",")[-1] != ""
     again = Trainer(cfg)
     assert again.exploiter is not None and again.exploit_pool == tr.exploit_pool
+
+
+def test_every_game_result_is_kept_in_order():
+    from rummikub.arena import run_duplicate_parallel, run_match_parallel
+    from rummikub.game import Rules
+
+    r = run_duplicate_parallel(["greedy-tiles", "hoarder99"], 3, seed=5, workers=2)
+    assert len(r.game_scores) == 6
+    assert r.deal_scores == [(r.game_scores[2 * d] + r.game_scores[2 * d + 1]) / 2 for d in range(3)]
+    specs = ["greedy-tiles", "hoarder", "greedy-tiles", "hoarder"]
+    m = run_match_parallel(specs, 6, Rules(num_players=4), seed=3, workers=2)
+    assert len(m.game_scores) == 6 and abs(sum(m.game_scores) - m.wins[0]) < 1e-9
+    assert run_match_parallel(specs, 6, Rules(num_players=4), seed=3, workers=3).game_scores == m.game_scores
+    nightly = _nightly()
+    assert nightly.encode_scores([0, 1, 1 / 2, 1 / 3, 1 / 4]) == "0c643"
+    assert nightly.decode_scores("0c643") == [0, 1, 1 / 2, 1 / 3, 1 / 4]
+    a = {"results": nightly.encode_scores([1, 1, 1, 0, 1, 1])}
+    b = {"results": nightly.encode_scores([1, 0, 1, 0, 0, 1])}
+    m_, lo, hi = nightly.paired_difference(a, b, 2)      # per deal: +0.5, 0, +0.5
+    assert abs(m_ - 1 / 3) < 1e-12 and lo < m_ < hi
+    assert nightly.paired_difference(a, {"results": "c"}, 2) is None and nightly.paired_difference(a, {}, 1) is None

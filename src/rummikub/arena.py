@@ -39,6 +39,7 @@ class MatchResult:
     wins: list[float]
     mean_turns: float
     seconds: float
+    game_scores: Optional[list[float]] = None   # agent 0's result in each game, in game order
 
     def summary(self) -> str:
         lines = [f"{self.games} games, {self.mean_turns:.1f} turns/game, "
@@ -83,14 +84,16 @@ def run_match_parallel(specs: list[str], games: int, rules: Rules | None = None,
     rules = rules or Rules(num_players=n)
     jobs = [(specs, rules, seed + g, g % n) for g in range(games)]
     wins = [0.0] * n
+    scores = []
     turns = 0
     t0 = time.perf_counter()
     with mp.get_context("fork").Pool(workers) as pool:
-        for rewards, t in pool.imap_unordered(_play_one, jobs, chunksize=8):
+        for rewards, t in pool.imap(_play_one, jobs, chunksize=8):     # in game order
             for i, r in enumerate(rewards):
                 wins[i] += r
+            scores.append(rewards[0])
             turns += t
-    return MatchResult(list(specs), games, wins, turns / max(1, games), time.perf_counter() - t0)
+    return MatchResult(list(specs), games, wins, turns / max(1, games), time.perf_counter() - t0, scores)
 
 
 # ------------------------------------------------------------------ duplicate format (2 players)
@@ -126,6 +129,7 @@ class DuplicateResult:
     seconds: float
     # with luck=True: the same, each game's result minus the luck of its draws (luck.py)
     adjusted: Optional[list[float]] = None
+    game_scores: Optional[list[float]] = None   # agent 0's result in every game: deal 0 in seats (0, 1), (1, 0), deal 1, ...
 
     @property
     def win_rate(self) -> float:
@@ -196,14 +200,15 @@ def run_duplicate_parallel(specs: list[str], deals: int, seed: int = 0, workers:
     finally:
         if f:
             f.close()
-    scores, adjusted, split, turns = [], [], 0, 0
+    scores, adjusted, games, split, turns = [], [], [], 0, 0
     for d in range(deals):
         a, ta, la = done[(seed + d, 0)]
         b, tb, lb = done[(seed + d, 1)]
         scores.append((a[0] + b[0]) / 2)
+        games += [a[0], b[0]]
         if luck:
             adjusted.append((a[0] - la + b[0] - lb) / 2)
         split += int(a[0] != b[0] and a[0] + b[0] == 1.0)
         turns += ta + tb
     return DuplicateResult(list(specs), deals, scores, split, turns / max(1, 2 * deals), time.perf_counter() - t0,
-                           adjusted if luck else None)
+                           adjusted if luck else None, games)
