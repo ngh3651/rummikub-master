@@ -80,6 +80,36 @@ def play_mobilities(hand, table, plays) -> list[int]:
 
 _VALUES = np.array([t % 13 + 1 for t in range(52)] + [30], dtype=np.float32)
 
+# What a full-information critic sees on top of a player's own view (PLAN_V2 stage 3):
+# for each opponent in turn order after the player, its rack (two planes), whether it
+# could go out on its very next turn with the table as it is, and its largest play.
+ORACLE_PER_OPP = 2 * NUM_TYPES + 2
+ORACLE_EXTRA = MAX_OPP * ORACLE_PER_OPP           # 324
+DIM_ORACLE = DIM_V2 + ORACLE_EXTRA                # 661
+
+
+def oracle_extra(rules: Rules, me: int, hands, table, melded) -> np.ndarray:
+    """The hidden part of an after-state, for training only (``train.py``, ``oracle``):
+    no agent that plays a game ever sees it. "Could go out" is exact: a melded opponent
+    goes out if its whole rack plus the table can be laid out (``solver.max_placed``), an
+    opponent that has not melded yet if its whole rack is a legal initial meld. With more
+    than two players the opponents in between may still change the table first."""
+    n = rules.num_players
+    x = np.zeros(ORACLE_EXTRA, dtype=np.float32)
+    for i in range(min(MAX_OPP, n - 1)):
+        q = (me + 1 + i) % n
+        k = i * ORACLE_PER_OPP
+        h = np.asarray(hands[q], dtype=np.int16)
+        x[k:k + 2 * NUM_TYPES] = _planes(h)
+        size = int(h.sum())
+        if size:
+            rack = [int(c) for c in hands[q]]
+            m = (solver.max_placed([int(c) for c in table], rack) if melded[q]
+                 else solver.max_placed(_EMPTY, rack, rules.initial_meld))
+            x[k + 2 * NUM_TYPES] = 1.0 if m == size else 0.0
+            x[k + 2 * NUM_TYPES + 1] = m / 14.0
+    return x
+
 
 def _planes(c: np.ndarray) -> np.ndarray:
     return np.concatenate([(c >= 1), (c >= 2)]).astype(np.float32)

@@ -1,0 +1,179 @@
+# Nightly self-play training (docs/PLAN_V2.md, stage 3).
+#
+# Every night each variant in configs/nightly.json gets one runner: it continues from its
+# own checkpoint in the "training-nightly" pre-release, trains for about 4.7 hours, saves
+# the checkpoint back, and is measured the way the beta plays. A last job writes the
+# results table into the release notes. The budget is kept small on purpose (at most 4
+# training runners for about 5.5 hours a night); the training only produces this
+# repository's own model.
+#
+# Stop it: Actions tab > "nightly training" > Disable workflow, or set the repository
+# variable NIGHTLY_TRAINING to "off". Run it now: Run workflow (choose variants/minutes).
+# A pull request that changes the training setup runs every step for 2 minutes instead,
+# without touching the release.
+name: nightly training
+
+on:
+  schedule:
+    - cron: "23 15 * * *"   # 00:23 in Korea
+  workflow_dispatch:
+    inputs:
+      variants:
+        description: "variants to train, comma-separated (empty = all in configs/nightly.json)"
+        default: ""
+      minutes:
+        description: "training minutes per variant (at most 290)"
+        default: "280"
+      deals:
+        description: "2-player deals per opponent when measuring (each is played twice)"
+        default: "300"
+  pull_request:
+    paths:
+      - .github/workflows/train-nightly.yml
+      - configs/nightly.json
+      - scripts/nightly.py
+      - src/rummikub/train.py
+
+concurrency:
+  group: nightly-training-${{ github.event_name == 'pull_request' && github.head_ref || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  PUBLISH: ${{ github.event_name != 'pull_request' }}
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  plan:
+    if: vars.NIGHTLY_TRAINING != 'off'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      variants: ${{ steps.plan.outputs.variants }}
+      minutes: ${{ steps.plan.outputs.minutes }}
+      deals: ${{ steps.plan.outputs.deals }}
+      train_timeout: ${{ steps.plan.outputs.train_timeout }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e .
+      - id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          ONLY: ${{ inputs.variants }}
+          MINUTES: ${{ inputs.minutes }}
+          DEALS: ${{ inputs.deals }}
+        run: python scripts/nightly.py plan | tee -a "$GITHUB_OUTPUT"
+      - name: Create the training-nightly pre-release if it is missing
+        if: env.PUBLISH == 'true'
+        run: |
+          gh release view training-nightly > /dev/null 2>&1 || gh release create training-nightly \
+            --prerelease --target "$GITHUB_SHA" --title "밤 학습 (자동)" \
+            --notes "GitHub Actions가 밤마다 학습한 모델과 측정 결과가 올라오는 곳이에요. 첫 결과가 나오면 이 글이 결과표로 바뀝니다."
+
+  train:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        variant: ${{ fromJSON(needs.plan.outputs.variants) }}
+    env:
+      V: ${{ matrix.variant }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - run: pip install -e . ./rust
+      - name: Restore this variant's checkpoint
+        if: env.PUBLISH == 'true'
+        run: |
+          mkdir -p runs
+          if gh release download training-nightly --pattern "$V.tar.gz" --dir /tmp/ckpt; then
+            tar xzf "/tmp/ckpt/$V.tar.gz" -C runs
+            echo "continuing after $(python -c "import pickle; print(pickle.load(open('runs/$V/state.pkl', 'rb'))['games'])") games"
+          else
+            echo "no checkpoint yet: starting from the configured weights"
+          fi
+      - name: Train
+        timeout-minutes: ${{ fromJSON(needs.plan.outputs.train_timeout) }}
+        run: python scripts/nightly.py train --variant "$V" --minutes "${{ needs.plan.outputs.minutes }}"
+      - name: Save the checkpoint
+        if: ${{ !cancelled() && env.PUBLISH == 'true' && hashFiles(format('runs/{0}/state.pkl', matrix.variant)) != '' }}
+        run: |
+          tar czf "$V.tar.gz" -C runs "$V"
+          gh release upload training-nightly "$V.tar.gz" --clobber
+      - name: Measure
+        if: ${{ !cancelled() && hashFiles(format('runs/{0}/value.npz', matrix.variant)) != '' }}
+        run: python scripts/nightly.py eval --variant "$V" --deals "${{ needs.plan.outputs.deals }}" --out "eval/$V.json"
+      - name: Publish the model and its numbers
+        if: ${{ !cancelled() && env.PUBLISH == 'true' && hashFiles(format('eval/{0}.json', matrix.variant)) != '' }}
+        run: |
+          cp "runs/$V/value.npz" "$V.npz"
+          cp "runs/$V/log.csv" "$V.log.csv"
+          cp "eval/$V.json" "$V.eval.json"
+          gh release upload training-nightly "$V.npz" "$V.log.csv" "$V.eval.json" --clobber
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: eval-${{ matrix.variant }}
+          path: eval/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  report:
+    needs: [plan, train]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - run: pip install -e . ./rust
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: eval-*
+          path: eval
+          merge-multiple: true
+      - name: Measure the reference model (once per measuring setup)
+        run: |
+          mkdir -p eval
+          key=$(python scripts/nightly.py key --deals "${{ needs.plan.outputs.deals }}")
+          if [ "$PUBLISH" = true ] && gh release download training-nightly --pattern reference.eval.json --dir /tmp/ref \
+              && grep -q "\"key\": \"$key\"" /tmp/ref/reference.eval.json; then
+            cp /tmp/ref/reference.eval.json eval/reference.json
+          else
+            python scripts/nightly.py eval --reference --deals "${{ needs.plan.outputs.deals }}" --out eval/reference.json
+            if [ "$PUBLISH" = true ]; then
+              cp eval/reference.json reference.eval.json
+              gh release upload training-nightly reference.eval.json --clobber
+            fi
+          fi
+      - name: Write the report
+        run: |
+          if [ "$PUBLISH" = true ]; then gh release download training-nightly --pattern history.csv --dir . || true; fi
+          python scripts/nightly.py report --evals eval --history history.csv --out report.md
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish the report
+        if: env.PUBLISH == 'true'
+        run: |
+          gh release upload training-nightly history.csv report.md --clobber
+          gh release edit training-nightly --notes-file report.md

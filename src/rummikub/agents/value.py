@@ -60,6 +60,7 @@ class ValueAgent:
         self.deterministic = deterministic
         # 2 players, empty pool: everything is known, read two plies ahead (endgame.py)
         self.endgame = endgame
+        self.last_draw: Optional[tuple] = None
 
     # -- after-state features ---------------------------------------------------
     def _after_play(self, obs: Observation, S, mobility_k: Optional[int] = None) -> np.ndarray:
@@ -110,6 +111,7 @@ class ValueAgent:
             drawn = (rng or self.rng).choices(types, weights=[unseen[t] for t in types], k=self.draw_samples)
             return float(self.net.predict(self._draws(obs, drawn)).mean())
         p = self.net.predict(self._draws(obs, types))
+        self.last_draw = (types, p)  # the value after each possible draw (train.py: expected backups)
         w = np.array([unseen[t] for t in types], dtype=np.float64)
         return float((p * w).sum() / w.sum())
 
@@ -141,7 +143,9 @@ class ValueAgent:
         return [(o.score, o.play) for o in self.analyse(obs)]
 
     def act(self, obs: Observation) -> Action:
-        options = self.analyse(obs, prune=not self.epsilon)
+        # only the best move needs its exact score: an exploring move is drawn uniformly
+        # from all the options, whatever their order
+        options = self.analyse(obs, prune=True)
         choice = options[0].play
         # exploration never gives away a win that is on the table
         if self.epsilon and not options[0].wins and self.rng.random() < self.epsilon:

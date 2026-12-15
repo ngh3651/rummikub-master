@@ -1,0 +1,36 @@
+{
+  "_doc": [
+    "Variants trained every night on GitHub Actions (.github/workflows/train-nightly.yml, PLAN_V2 stage 3).",
+    "One runner per variant. Each continues from its own checkpoint in the 'training-nightly' pre-release;",
+    "a variant with a new name starts over from defaults.init_weights. Options: rummikub.train.TrainConfig.",
+    "Keep this list at 4 variants or fewer: the nightly budget is about 4 runners for about 5 hours."
+  ],
+  "defaults": {
+    "init_weights": "models/m5.npz",
+    "games_per_iter": 64,
+    "player_mix": [2, 2, 2, 3, 4],
+    "league_prob": 0.4,
+    "snapshot_every": 20,
+    "pool_max": 40,
+    "style_opponents": ["human50", "human75", "greedy-points", "hoarder"],
+    "style_share": 0.4,
+    "n_random": 10,
+    "epsilon": 0.05,
+    "lam": 0.7,
+    "eval_every": 0,
+    "save_every": 25
+  },
+  "variants": {
+    "base": {},
+    "signal": {"expected_draws": true, "aux": 0.5, "rare_starts": 0.15},
+    "oracle": {"expected_draws": true, "aux": 0.5, "rare_starts": 0.15, "oracle": 0.5},
+    "threat": {"expected_draws": true, "aux": 0.5, "rare_starts": 0.15, "threat_worlds": 24}
+  },
+  "eval": {
+    "agent": "value:{model}?t=24&det=1",
+    "reference": "models/m5.npz",
+    "two_player": ["greedy-tiles", "tactician", "hoarder99", "value:models/m5.npz?t=24&det=1"],
+    "four_player": "greedy-tiles",
+    "seed": 980000000
+  }
+}
