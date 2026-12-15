@@ -199,7 +199,7 @@ def test_nightly_config_and_plan():
     base = nightly.train_config("base", 1.0, conf)
     assert not (base.expected_draws or base.aux or base.oracle or base.threat_worlds or base.rare_starts)
     night = nightly.plan({"EVENT": "schedule"}, conf)
-    assert night["minutes"] == "280" and night["deals"] == "300" and int(night["train_timeout"]) <= 310
+    assert night["minutes"] == "270" and night["deals"] == "300" and int(night["train_timeout"]) <= 305
     assert json_list(night["variants"]) == list(conf["variants"])
     pr = nightly.plan({"EVENT": "pull_request"}, conf)
     assert pr["minutes"] == "2" and pr["deals"] == "2"
@@ -232,6 +232,7 @@ def test_nightly_report_and_history(tmp_path):
         {"name": "signal", "games": 1234, "commit": "abc", "night": {"games": 1000, "minutes": 60, "games_per_hour": 1000},
          "two_player": two, "four_player": four}))
     hist = tmp_path / "history.csv"
+    hist.write_text("date,name,games\n2026-12-15,base,1344\n")      # a row from another generation
     for date in ("2026-12-16", "2026-12-17"):
         nightly.main(["report", "--evals", str(tmp_path / "ev"), "--history", str(hist), "--date", date,
                       "--out", str(tmp_path / "report.md")])
@@ -240,4 +241,37 @@ def test_nightly_report_and_history(tmp_path):
     assert "참는 봇 2인" in text and "m5와 2인" in text and "75.0% (50.0%~100.0%)" in text
     rows = list(csv.DictReader(hist.open()))
     assert [r["date"] for r in rows] == ["2026-12-16", "2026-12-17"] and rows[0]["name"] == "signal"
+    assert rows[0]["generation"] == str(nightly.load_config()["generation"])
     assert rows[1]["참는 봇 2인"] == "0.75" and rows[1]["greedy-tiles 4p"] == "0.5"
+
+
+def test_nightly_restore_keeps_only_the_current_generation(tmp_path):
+    import tarfile
+
+    nightly = _nightly()
+    conf = nightly.load_config()
+    runs = tmp_path / "runs"
+
+    def archive(gen, extra=None):
+        src = tmp_path / "src" / "base"
+        src.mkdir(parents=True, exist_ok=True)
+        (src / "state.pkl").write_bytes(b"x")
+        mark = src / "generation"
+        if gen is None:
+            mark.unlink(missing_ok=True)
+        else:
+            mark.write_text(str(gen))
+        path = tmp_path / "base.tar.gz"
+        with tarfile.open(path, "w:gz") as tf:
+            tf.add(src, arcname="base")
+            if extra:
+                tf.add(src / "state.pkl", arcname=extra)
+        return path
+
+    assert nightly.restore("base", archive(conf["generation"]), conf, str(runs))
+    assert (runs / "base" / "state.pkl").exists()
+    assert not nightly.restore("base", archive(None), conf, str(runs))      # made before generations
+    assert not (runs / "base").exists()
+    assert not nightly.restore("base", archive(conf["generation"] + 1), conf, str(runs))
+    with pytest.raises(SystemExit):
+        nightly.restore("base", archive(conf["generation"], extra="other/state.pkl"), conf, str(runs))

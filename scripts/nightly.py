@@ -7,12 +7,15 @@ measures the model the way the beta plays (threat check on, same position -> sam
 and publishes the numbers. The same commands work locally:
 
     python scripts/nightly.py plan                          # for the workflow: variants, minutes, deals
+    python scripts/nightly.py restore --variant signal --archive signal.tar.gz
     python scripts/nightly.py train --variant signal --minutes 5
     python scripts/nightly.py eval --variant signal --deals 20 --out eval/signal.json
     python scripts/nightly.py eval --reference --deals 20 --out eval/m5.json
     python scripts/nightly.py report --evals eval --history history.csv --out report.md
 
-Every variant is measured on the same deals (fixed seeds), so two variants can be
+``generation`` in the config marks one series of nights: a checkpoint or a history row
+from another generation is ignored, so bumping it starts every variant over. Every
+variant is measured on the same deals (fixed seeds), so two variants can be
 compared deal by deal. The 2-player matches use the duplicate format (every deal twice,
 racks swapped); the 4-player match is plain games with the first seat rotating.
 """
@@ -43,8 +46,14 @@ from rummikub.game import Rules  # noqa: E402
 from rummikub.train import TrainConfig, Trainer  # noqa: E402
 
 CONFIG = ROOT / "configs" / "nightly.json"
+KST = dt.timezone(dt.timedelta(hours=9))   # the night starts at 00:23 in Korea, 15:23 UTC the day before
+
+
+def today() -> str:
+    """The date of the night, as the person reading the results counts it."""
+    return dt.datetime.now(KST).date().isoformat()
 PR_MINUTES, PR_DEALS = 2, 2          # a pull request only checks that every step works
-NIGHT_MINUTES, NIGHT_DEALS = 280, 300
+NIGHT_MINUTES, NIGHT_DEALS = 270, 300
 MAX_MINUTES = 290
 
 
@@ -95,12 +104,49 @@ def cmd_key(a) -> None:
     print(eval_key(load_config(a.config), a.deals))
 
 
+def generation(conf: dict) -> str:
+    return str(conf.get("generation", ""))
+
+
+def restore(variant: str, archive: Path, conf: dict, runs: str = "runs") -> bool:
+    """Unpack a variant's checkpoint into ``runs/<variant>`` if it belongs to the current
+    generation; otherwise leave nothing behind, so training starts from the configured
+    weights. Returns whether it was restored."""
+    import shutil
+    import tarfile
+
+    target = Path(runs) / variant
+    shutil.rmtree(target, ignore_errors=True)
+    Path(runs).mkdir(parents=True, exist_ok=True)
+    with tarfile.open(archive) as tf:
+        names = tf.getnames()
+        if any(n != variant and not n.startswith(variant + "/") for n in names):
+            raise SystemExit(f"{archive} holds files outside {variant}/")
+        tf.extractall(runs, filter="data")
+    mark = target / "generation"
+    if not mark.exists() or mark.read_text().strip() != generation(conf):
+        shutil.rmtree(target, ignore_errors=True)
+        return False
+    return True
+
+
+def cmd_restore(a) -> None:
+    conf = load_config(a.config)
+    if restore(a.variant, Path(a.archive), conf, a.runs):
+        with open(Path(a.runs) / a.variant / "state.pkl", "rb") as f:
+            print(f"{a.variant}: continuing after {pickle.load(f)['games']} games")
+    else:
+        print(f"{a.variant}: the checkpoint is from another generation; starting from the configured weights")
+
+
 def cmd_train(a) -> None:
-    cfg = train_config(a.variant, a.minutes, load_config(a.config), a.runs)
+    conf = load_config(a.config)
+    cfg = train_config(a.variant, a.minutes, conf, a.runs)
     tr = Trainer(cfg)
+    (Path(cfg.out) / "generation").write_text(generation(conf))
     before, t0 = tr.games, time.time()
     tr.run()
-    night = {"date": dt.date.today().isoformat(), "games_before": before, "games_after": tr.games,
+    night = {"date": today(), "games_before": before, "games_after": tr.games,
              "minutes": round((time.time() - t0) / 60, 1)}
     (Path(cfg.out) / "night.json").write_text(json.dumps(night))
     print(f"{a.variant}: {tr.games - before} games in {night['minutes']} min "
@@ -152,7 +198,7 @@ def cmd_eval(a) -> None:
             info["night"] = {"games": g, "minutes": nt["minutes"],
                              "games_per_hour": round(g / max(1e-9, nt["minutes"] / 60))}
     agent = conf["eval"]["agent"].format(model=model)
-    res = {"name": name, "agent": agent, "key": eval_key(conf, a.deals), "date": dt.date.today().isoformat(),
+    res = {"name": name, "agent": agent, "key": eval_key(conf, a.deals), "date": today(),
            "commit": _commit(), **info, **measure(agent, conf, a.deals, a.workers)}
     res["seconds"] = round(time.time() - t0)
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
@@ -173,7 +219,7 @@ def _commit() -> str:
 
 # ------------------------------------------------------------------ report
 LABELS = {"greedy-tiles": "greedy 2인", "tactician": "tactician 2인", "hoarder99": "참는 봇 2인"}
-HISTORY_FIELDS = ["date", "name", "games", "night_games", "games_per_hour", "commit"]
+HISTORY_FIELDS = ["date", "generation", "name", "games", "night_games", "games_per_hour", "commit"]
 
 
 def _label(opp: str) -> str:
@@ -213,11 +259,12 @@ def report(evals: list[dict], date: str) -> str:
     return "\n".join(lines)
 
 
-def history_rows(evals: list[dict], date: str) -> list[dict]:
+def history_rows(evals: list[dict], date: str, gen: str = "") -> list[dict]:
     rows = []
     for e in evals:
         night = e.get("night") or {}
-        row = {"date": date, "name": e["name"], "games": e.get("games", ""), "night_games": night.get("games", ""),
+        row = {"date": date, "generation": gen, "name": e["name"], "games": e.get("games", ""),
+               "night_games": night.get("games", ""),
                "games_per_hour": night.get("games_per_hour", ""), "commit": e.get("commit", "")}
         for opp, r in e["two_player"].items():
             row[_label(opp)] = r["win"]
@@ -230,12 +277,13 @@ def cmd_report(a) -> None:
     evals = [json.loads(p.read_text()) for p in sorted(Path(a.evals).rglob("*.json"))]
     ref = [e for e in evals if "games" not in e]
     evals = ref + sorted((e for e in evals if "games" in e), key=lambda e: e["name"])
-    date = a.date or dt.date.today().isoformat()
+    date = a.date or today()
     Path(a.out).write_text(report(evals, date))
     if a.history:
         path = Path(a.history)
-        old = list(csv.DictReader(path.open())) if path.exists() else []
-        new = history_rows([e for e in evals if "games" in e], date)
+        gen = generation(load_config(a.config))
+        old = [r for r in csv.DictReader(path.open()) if r.get("generation", "") == gen] if path.exists() else []
+        new = history_rows([e for e in evals if "games" in e], date, gen)
         fields = list(HISTORY_FIELDS)
         for r in old + new:
             fields += [k for k in r if k not in fields]
@@ -253,6 +301,10 @@ def main(argv=None) -> None:
     sub.add_parser("plan")
     k = sub.add_parser("key", help="fingerprint of the measuring setup (reuse a reference result)")
     k.add_argument("--deals", type=int, default=NIGHT_DEALS)
+    rs = sub.add_parser("restore", help="unpack a checkpoint if it is from the current generation")
+    rs.add_argument("--variant", required=True)
+    rs.add_argument("--archive", required=True)
+    rs.add_argument("--runs", default="runs")
     t = sub.add_parser("train")
     t.add_argument("--variant", required=True)
     t.add_argument("--minutes", type=float, default=NIGHT_MINUTES)
@@ -272,7 +324,8 @@ def main(argv=None) -> None:
     a = ap.parse_args(argv)
     if a.cmd == "eval" and not (a.reference or a.variant):
         ap.error("eval needs --variant or --reference")
-    {"plan": cmd_plan, "key": cmd_key, "train": cmd_train, "eval": cmd_eval, "report": cmd_report}[a.cmd](a)
+    {"plan": cmd_plan, "key": cmd_key, "restore": cmd_restore, "train": cmd_train, "eval": cmd_eval,
+     "report": cmd_report}[a.cmd](a)
 
 
 if __name__ == "__main__":
