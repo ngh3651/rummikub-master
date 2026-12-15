@@ -88,6 +88,36 @@ ORACLE_EXTRA = MAX_OPP * ORACLE_PER_OPP           # 324
 DIM_ORACLE = DIM_V2 + ORACLE_EXTRA                # 661
 
 
+def color_permutation_index(dim: int) -> np.ndarray:
+    """(24, dim) column maps, one per relabelling of the four colors: ``x[:, idx[i]]`` is the
+    feature vector of the same position with the colors renamed by the i-th permutation.
+    The rules treat every color alike, so that position is worth exactly the same (training
+    on random relabellings = 24 times the data; PLAN_V2 stage 4). Only the tile planes
+    move: rack values, rack sizes and the solver's mobility numbers do not depend on color."""
+    import itertools
+
+    starts = [k * NUM_TYPES for k in range(6)]                         # rack, table, unseen (x2)
+    if dim == DIM_ORACLE:
+        starts += [DIM_V2 + i * ORACLE_PER_OPP + j * NUM_TYPES for i in range(MAX_OPP) for j in range(2)]
+    elif dim not in (DIM_V1, DIM_V2):
+        raise ValueError(f"unknown feature dimension {dim}")
+    perms = list(itertools.permutations(range(4)))
+    idx = np.tile(np.arange(dim), (len(perms), 1))
+    for i, perm in enumerate(perms):
+        for s in starts:
+            for c in range(4):
+                idx[i, s + perm[c] * 13:s + perm[c] * 13 + 13] = np.arange(s + c * 13, s + c * 13 + 13)
+    return idx
+
+
+def recolor(counts, perm) -> list[int]:
+    """Tile counts with color c renamed to ``perm[c]`` (jokers stay)."""
+    out = [0] * NUM_TYPES
+    for t, k in enumerate(counts):
+        out[t if t == NUM_TYPES - 1 else perm[t // 13] * 13 + t % 13] += int(k)
+    return out
+
+
 def oracle_extra(rules: Rules, me: int, hands, table, melded) -> np.ndarray:
     """The hidden part of an after-state, for training only (``train.py``, ``oracle``):
     no agent that plays a game ever sees it. "Could go out" is exact: a melded opponent

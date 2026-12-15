@@ -47,6 +47,16 @@ m5 recipe):
   until it is down to 1-3 tiles and then plays normally. Self-play almost never reaches
   an opponent with so few tiles; these games do. The rushing seat's own moves during the
   rush are not trained on.
+* ``exploit_share``: an exploiter learner (AlphaStar's "main exploiter") plays that share of
+  the games against the current learner and learns, by plain TD(lambda), only to beat it.
+  Starting from the same weights, it can drift to whatever the learner handles badly, for
+  example far more patience than the learner ever meets in self-play. The learner trains on
+  its own moves in those games too, and every ``exploit_every`` iterations a snapshot of the
+  exploiter joins the pool, where it fills a league seat with probability ``exploit_seat``.
+  No strategy is written in: the exploiter finds the weakness by itself.
+* ``color_aug``: every training sample is shown with its four colors renamed at random
+  (one of 24 relabellings, ``features.color_permutation_index``). The rules treat all colors
+  alike, so this is exact extra data (PLAN_V2 stage 4).
 """
 
 from __future__ import annotations
@@ -66,7 +76,7 @@ import numpy as np
 from .agents import GreedyAgent
 from .agents.value import ValueAgent
 from .arena import run_match_parallel
-from .features import DIM_ORACLE, dim_of, encode, oracle_extra, version_of
+from .features import DIM_ORACLE, color_permutation_index, dim_of, encode, oracle_extra, version_of
 from .game import GameState, Rules
 from .mlp import MLP
 from .tiles import NUM_TYPES
@@ -106,6 +116,10 @@ class TrainConfig:
     oracle: float = 0.0
     threat_worlds: int = 0
     rare_starts: float = 0.0
+    exploit_share: float = 0.0
+    exploit_every: int = 20
+    exploit_seat: float = 0.5
+    color_aug: bool = False
 
 
 # The extra outputs (``aux``), in order after the value output.
@@ -203,17 +217,23 @@ def _play_games(args):
     if opts.get("oracle_weights") is not None:
         critic = MLP(DIM_ORACLE, opts["oracle_hidden"])
         critic.set_weights(opts["oracle_weights"])
+    exploiter_net = None
+    if opts.get("exploit_weights") is not None:
+        exploiter_net = MLP(dim_of(version), opts["exploit_hidden"])
+        exploiter_net.set_weights(opts["exploit_weights"])
     expected = opts.get("expected_draws", False)
     aux = opts.get("aux", 0.0)
     share = opts.get("oracle", 0.0)
     rare = opts.get("rare_starts", 0.0)
-    out = {"x": [], "y": [], "aux_t": [], "aux_w": [], "ox": [], "oy": [], "turns": 0}
+    out = {"x": [], "y": [], "aux_t": [], "aux_w": [], "ox": [], "oy": [], "ex_x": [], "ex_y": [], "turns": 0}
     for seed, seats in jobs:
         n = len(seats)
         rules = Rules(num_players=n)
         learner = ValueAgent(net, n_random=n_random, epsilon=epsilon, seed=seed,
                              threat_worlds=opts.get("threat_worlds", 0))
-        agents = [learner if sp == "self" else _opponent(sp, seed * 7 + i, n_random)
+        exploiter = (ValueAgent(exploiter_net, n_random=n_random, epsilon=epsilon, seed=seed + 7_777_777)
+                     if "exploit" in seats else None)
+        agents = [learner if sp == "self" else exploiter if sp == "exploit" else _opponent(sp, seed * 7 + i, n_random)
                   for i, sp in enumerate(seats)]
         g = GameState.new(rules, seed=seed, first_player=seed % n)
         rush, rush_to, rusher = None, 0, None
@@ -222,6 +242,7 @@ def _play_games(args):
             if rr.random() < rare:
                 rush, rush_to, rusher = rr.randrange(n), rr.choice((1, 2, 3)), GreedyAgent("points")
         gx, gp, gm, gox, ebar = [], [], [], [], []
+        ex_x, ex_p = [], []
         while not g.done:
             p = g.current
             if p == rush and sum(g.hands[p]) <= rush_to:
@@ -241,10 +262,20 @@ def _play_games(args):
                 ebar.append(e)
                 if critic is not None:
                     gox.append(oracle_extra(rules, p, g.hands, g.table, g.melded))
+            elif seats[p] == "exploit" and not rushing:
+                sizes = [sum(h) for h in g.hands]
+                ex_x.append(encode(rules, p, g.hands[p], g.table, g.melded, sizes, len(g.pool), version))
+                ex_p.append(p)
         out["turns"] += g.turn
+        r = g.rewards()
+        if ex_x:
+            EX = np.stack(ex_x)
+            ey = (_lambda_returns(exploiter_net.predict(EX), ex_p, r, lam) if lam < 1.0
+                  else np.array([r[p] for p in ex_p], dtype=np.float32))
+            out["ex_x"].append(EX.astype(np.float16))
+            out["ex_y"].append(ey)
         if not gx:
             continue
-        r = g.rewards()
         X = np.stack(gx)
         if lam < 1.0:
             boot = net.predict(X)
@@ -282,6 +313,8 @@ class Trainer:
         self.pool: list[str] = []
         self.games_by_n: dict[int, int] = {}
         self.oracle: Optional[MLP] = None
+        self.exploiter: Optional[MLP] = None
+        self.exploit_pool: list[str] = []
         if state.exists():
             with open(state, "rb") as f:
                 saved = pickle.load(f)
@@ -290,6 +323,8 @@ class Trainer:
             self.pool = saved.get("pool", [])
             self.games_by_n = saved.get("games_by_n", {})
             self.oracle = saved.get("oracle")
+            self.exploiter = saved.get("exploiter")
+            self.exploit_pool = saved.get("exploit_pool", [])
         elif cfg.init_weights:
             src = MLP.load(cfg.init_weights).value_only()
             self.net = MLP(src.params[0].shape[0], tuple(w.shape[1] for w in src.params[0:-2:2]),
@@ -311,9 +346,16 @@ class Trainer:
             # the critic starts as the learner's value with zero weight on the hidden inputs
             self.oracle = self.net.value_only()
             self.oracle.widen_input(DIM_ORACLE)
+        if cfg.exploit_share and self.exploiter is None:
+            # the exploiter starts where the learner starts (the configured weights)
+            self.exploiter = (MLP.load(cfg.init_weights).value_only() if cfg.init_weights
+                              else self.net.value_only())
+        if not cfg.exploit_share:
+            self.exploiter = None
         self.net.lr = cfg.lr
-        if self.oracle is not None:
-            self.oracle.lr = cfg.lr
+        for other in (self.oracle, self.exploiter):
+            if other is not None:
+                other.lr = cfg.lr
         dim = self.net.params[0].shape[0]
         self.bx = np.zeros((cfg.buffer_size, dim), dtype=np.float16)
         self.by = np.zeros(cfg.buffer_size, dtype=np.float32)
@@ -323,6 +365,12 @@ class Trainer:
         self.boy = np.zeros(cfg.buffer_size, dtype=np.float32) if cfg.oracle else None
         self.bn = 0
         self.bpos = 0
+        ex_size = cfg.buffer_size // 2 if cfg.exploit_share else 1
+        self.ex_bx = np.zeros((ex_size, dim), dtype=np.float16)
+        self.ex_by = np.zeros(ex_size, dtype=np.float32)
+        self.ex_bn = self.ex_bpos = 0
+        self.perm = color_permutation_index(dim) if cfg.color_aug else None
+        self.operm = color_permutation_index(DIM_ORACLE) if cfg.color_aug and cfg.oracle else None
         self.rng = np.random.default_rng(cfg.seed + self.iteration)
 
     def _add(self, res: dict) -> int:
@@ -343,6 +391,18 @@ class Trainer:
         self.bn = min(self.cfg.buffer_size, self.bn + n)
         return n
 
+    def _add_exploiter(self, res: dict) -> int:
+        y = res.get("ex_y")
+        if y is None:
+            return 0
+        n = len(y)
+        idx = (self.ex_bpos + np.arange(n)) % len(self.ex_by)
+        self.ex_bx[idx] = res["ex_x"]
+        self.ex_by[idx] = y
+        self.ex_bpos = (self.ex_bpos + n) % len(self.ex_by)
+        self.ex_bn = min(len(self.ex_by), self.ex_bn + n)
+        return n
+
     def save(self):
         """Every file is written to a temporary name and then renamed, so a run that is
         stopped at any moment (a time limit) leaves the previous complete save."""
@@ -355,7 +415,7 @@ class Trainer:
         atomic(self.dir / "state.pkl", lambda f: pickle.dump(
             {"net": self.net, "iteration": self.iteration, "games": self.games, "positions": self.positions,
              "config": asdict(self.cfg), "pool": self.pool, "games_by_n": self.games_by_n,
-             "oracle": self.oracle}, f))
+             "oracle": self.oracle, "exploiter": self.exploiter, "exploit_pool": self.exploit_pool}, f))
         atomic(self.dir / "latest.npz", lambda f: np.savez(f, *self.net.params))
         atomic(self.dir / "value.npz", lambda f: np.savez(f, *self.net.value_only().params))
 
@@ -369,13 +429,29 @@ class Trainer:
                 self.pool.remove(old)
                 Path(old).unlink(missing_ok=True)
 
+    def _exploit_snapshot(self) -> None:
+        path = self.dir / "pool" / f"exploit{self.iteration:05d}.npz"
+        self.exploiter.save(path)
+        self.exploit_pool.append(str(path))
+        if self.cfg.pool_max:
+            for old in self.exploit_pool[:max(0, len(self.exploit_pool) - self.cfg.pool_max)]:
+                self.exploit_pool.remove(old)
+                Path(old).unlink(missing_ok=True)
+
     def _seats(self, rng: random.Random, n: int) -> list[str]:
         cfg = self.cfg
+        if cfg.exploit_share and rng.random() < cfg.exploit_share:
+            # the exploiter against the current learner in every other seat
+            seats = ["self"] * (n - 1)
+            seats.insert(rng.randrange(n), "exploit")
+            return seats
         if not self.pool and not cfg.style_opponents or rng.random() >= cfg.league_prob:
             return ["self"] * n
         seats = []
         for _ in range(n - 1):
-            if cfg.style_opponents and (not self.pool or rng.random() < cfg.style_share):
+            if self.exploit_pool and rng.random() < cfg.exploit_seat:
+                seats.append("snap:" + rng.choice(self.exploit_pool))
+            elif cfg.style_opponents and (not self.pool or rng.random() < cfg.style_share):
                 seats.append(rng.choice(cfg.style_opponents))
             else:
                 seats.append("snap:" + rng.choice(self.pool))
@@ -387,7 +463,9 @@ class Trainer:
         return {"expected_draws": cfg.expected_draws, "aux": cfg.aux, "oracle": cfg.oracle,
                 "oracle_weights": self.oracle.get_weights() if self.oracle is not None else None,
                 "oracle_hidden": tuple(w.shape[1] for w in self.oracle.params[0:-2:2]) if self.oracle else (),
-                "threat_worlds": cfg.threat_worlds, "rare_starts": cfg.rare_starts}
+                "threat_worlds": cfg.threat_worlds, "rare_starts": cfg.rare_starts,
+                "exploit_weights": self.exploiter.get_weights() if self.exploiter is not None else None,
+                "exploit_hidden": tuple(w.shape[1] for w in self.exploiter.params[0:-2:2]) if self.exploiter else ()}
 
     def evaluate(self) -> dict:
         path = str(self.dir / "value.npz")
@@ -415,18 +493,22 @@ class Trainer:
                 log.writerow(["iteration", "games", "games_2p", "games_3p", "games_4p", "league_games",
                               "positions", "loss", "turns_per_game",
                               f"vs_{cfg.eval_opponent}_2p", f"vs_{cfg.eval_opponent}_4p", "seconds",
-                              "aux_loss", "oracle_loss"])
+                              "aux_loss", "oracle_loss", "exploit_games", "exploit_loss"])
             start_iter = self.iteration
             while time.time() < deadline and not (cfg.iterations and self.iteration - start_iter >= cfg.iterations):
                 t0 = time.time()
                 jobs = []
                 league = 0
+                exploit_games = 0
                 for i in range(cfg.games_per_iter):
                     seats = self._seats(pyrng, pyrng.choice(cfg.player_mix))
-                    league += seats.count("self") < len(seats)
+                    exploit_games += "exploit" in seats
+                    league += seats.count("self") < len(seats) and "exploit" not in seats
                     jobs.append((self.games + i + 1_000 * cfg.seed, seats))
                     self.games_by_n[len(seats)] = self.games_by_n.get(len(seats), 0) + 1
                 self.games_by_n["league"] = self.games_by_n.get("league", 0) + league
+                if exploit_games:
+                    self.games_by_n["exploit"] = self.games_by_n.get("exploit", 0) + exploit_games
                 w = self.net.get_weights()
                 opts = self._opts()
                 # One task per game, so a worker that drew long games doesn't hold up the
@@ -436,27 +518,44 @@ class Trainer:
                 per_game = pool.map(_play_games, [(w, hidden, [job], cfg.epsilon, cfg.n_random, cfg.lam, opts)
                                                   for job in jobs], chunksize=1)
                 results = [per_game[i] for k in range(workers) for i in range(k, len(jobs), workers)]
-                n_new, turns = 0, 0
+                n_new, ex_new, turns = 0, 0, 0
                 for res in results:
                     n_new += self._add(res)
+                    ex_new += self._add_exploiter(res)
                     turns += res["turns"]
                 self.games += len(jobs)
                 self.positions += n_new
                 steps = max(1, int(n_new * cfg.passes / cfg.batch))
                 losses, aux_losses, oracle_losses = [], [], []
-                for _ in range(steps):
+                for _ in range(steps if self.bn else 0):
                     idx = self.rng.integers(0, self.bn, size=min(cfg.batch, self.bn))
                     x = self.bx[idx].astype(np.float32)
+                    pid = None
+                    if self.perm is not None:
+                        pid = self.rng.integers(0, len(self.perm), size=len(idx))
+                        x = x[np.arange(len(idx))[:, None], self.perm[pid]]
                     if self.bt is not None:
                         losses.append(self.net.train_step(x, self.by[idx], self.bt[idx], self.bw[idx]))
                         aux_losses.append(self.net.last_aux_loss)
                     else:
                         losses.append(self.net.train_step(x, self.by[idx]))
                     if self.oracle is not None:
-                        oracle_losses.append(self.oracle.train_step(self.box[idx].astype(np.float32), self.boy[idx]))
+                        xo = self.box[idx].astype(np.float32)
+                        if pid is not None:
+                            xo = xo[np.arange(len(idx))[:, None], self.operm[pid]]
+                        oracle_losses.append(self.oracle.train_step(xo, self.boy[idx]))
+                exploit_losses = []
+                for _ in range(max(1, int(ex_new * cfg.passes / cfg.batch)) if ex_new else 0):
+                    idx = self.rng.integers(0, self.ex_bn, size=min(cfg.batch, self.ex_bn))
+                    x = self.ex_bx[idx].astype(np.float32)
+                    if self.perm is not None:
+                        x = x[np.arange(len(idx))[:, None], self.perm[self.rng.integers(0, len(self.perm), size=len(idx))]]
+                    exploit_losses.append(self.exploiter.train_step(x, self.ex_by[idx]))
                 self.iteration += 1
                 if cfg.snapshot_every and cfg.league_prob > 0 and self.iteration % cfg.snapshot_every == 0:
                     self._snapshot()
+                if self.exploiter is not None and cfg.exploit_every and self.iteration % cfg.exploit_every == 0:
+                    self._exploit_snapshot()
                 ev = {}
                 if cfg.eval_every and self.iteration % cfg.eval_every == 0:
                     self.save()
@@ -469,7 +568,7 @@ class Trainer:
                               gb.get("league", 0), self.positions, mean(losses),
                               round(turns / len(jobs), 1), ev.get("eval_2p", ""),
                               ev.get("eval_4p", ""), round(time.time() - t0, 1),
-                              mean(aux_losses), mean(oracle_losses)])
+                              mean(aux_losses), mean(oracle_losses), exploit_games or "", mean(exploit_losses)])
                 logf.flush()
                 if ev:
                     print(f"it {self.iteration} games {self.games} (2p {gb.get(2, 0)} / 3p {gb.get(3, 0)} / "
