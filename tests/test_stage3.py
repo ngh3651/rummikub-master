@@ -171,7 +171,8 @@ def test_trainer_with_every_stage3_option_saves_and_resumes(tmp_path):
     assert MLP.load(tmp_path / "run" / "latest.npz").n_out == 1 + N_AUX
     with open(tmp_path / "run" / "log.csv") as f:
         header, row = f.read().splitlines()[:2]
-    assert header.endswith("aux_loss,oracle_loss") and row.split(",")[-1] != ""
+    cols = dict(zip(header.split(","), row.split(",")))
+    assert cols["aux_loss"] != "" and cols["oracle_loss"] != "" and cols["exploit_games"] == ""
     again = Trainer(cfg)
     assert again.iteration == 1 and again.oracle is not None and again.net.heads == AUX_KINDS
     with open(tmp_path / "run" / "state.pkl", "rb") as f:
@@ -275,3 +276,61 @@ def test_nightly_restore_keeps_only_the_current_generation(tmp_path):
     assert not nightly.restore("base", archive(conf["generation"] + 1), conf, str(runs))
     with pytest.raises(SystemExit):
         nightly.restore("base", archive(conf["generation"], extra="other/state.pkl"), conf, str(runs))
+
+
+def test_color_relabelling_is_exact():
+    import random as _random
+
+    from rummikub.agents import make_agent
+    from rummikub.features import DIM_V1, color_permutation_index, encode, recolor
+    from rummikub.game import GameState
+
+    idx2, idx1, idxo = (color_permutation_index(d) for d in (DIM_V2, DIM_V1, DIM_ORACLE))
+    assert idx2.shape == (24, DIM_V2) and idxo.shape == (24, DIM_ORACLE)
+    assert all(sorted(row) == list(range(DIM_V2)) for row in idx2)          # each is a permutation
+    assert np.array_equal(idx1, idx2[:, :DIM_V1])
+    import itertools
+
+    perms = list(itertools.permutations(range(4)))
+    rules = Rules(num_players=3)
+    g = GameState.new(rules, seed=11)
+    agents = [make_agent("greedy-tiles") for _ in range(3)]
+    for _ in range(14):                       # a position with a table, racks of mixed colors
+        g.step(agents[g.current].act(g.observation(g.current)))
+    for i in _random.Random(0).sample(range(24), 5):
+        perm = perms[i]
+        hands = [recolor(h, perm) for h in g.hands]
+        table = recolor(g.table, perm)
+        sizes = [sum(h) for h in g.hands]
+        for p in range(3):
+            x = encode(rules, p, g.hands[p], g.table, g.melded, sizes, len(g.pool), 2)
+            y = encode(rules, p, hands[p], table, g.melded, sizes, len(g.pool), 2)
+            assert np.array_equal(x[idx2[i]], y)                           # mobility included
+            xo = np.concatenate([x, oracle_extra(rules, p, g.hands, g.table, g.melded)])
+            yo = np.concatenate([y, oracle_extra(rules, p, hands, table, g.melded)])
+            assert np.array_equal(xo[idxo[i]], yo)
+
+
+@pytest.mark.skipif(not FAST, reason="needs the Rust solver for whole self-play games")
+def test_exploiter_plays_the_learner_and_joins_the_pool(tmp_path):
+    import random as _random
+
+    init = tmp_path / "init.npz"
+    MLP(DIM_V2, (16, 8), seed=0).save(init)
+    cfg = TrainConfig(out=str(tmp_path / "run"), minutes=10.0, iterations=1, games_per_iter=6, player_mix=(2, 3),
+                      eval_every=0, workers=2, init_weights=str(init), league_prob=0.5, snapshot_every=1,
+                      style_opponents=("hoarder",), n_random=2, exploit_share=0.5, exploit_every=1,
+                      color_aug=True, oracle=0.5)
+    tr = Trainer(cfg)
+    assert tr.exploiter is not None and tr.perm.shape == (24, DIM_V2) and tr.operm.shape == (24, DIM_ORACLE)
+    tr.run()
+    assert tr.games_by_n.get("exploit", 0) > 0 and tr.ex_bn > 0 and len(tr.exploit_pool) == 1
+    seats = [tr._seats(_random.Random(s), 3) for s in range(60)]
+    assert any("exploit" in s for s in seats)
+    assert any(any(x.startswith("snap:") and "exploit" in x for x in s) for s in seats)
+    assert all(s.count("self") + s.count("exploit") >= 1 for s in seats)
+    with open(tmp_path / "run" / "log.csv") as f:
+        header, row = f.read().splitlines()[:2]
+    assert header.endswith("exploit_games,exploit_loss") and row.split(",")[-1] != ""
+    again = Trainer(cfg)
+    assert again.exploiter is not None and again.exploit_pool == tr.exploit_pool
