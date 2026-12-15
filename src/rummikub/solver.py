@@ -332,11 +332,16 @@ def _build_arrangement(steps: list[tuple]) -> list[list[Placed]]:
 _EMPTY = (0,) * NUM_TYPES
 
 
-def can_arrange(tiles: Sequence[int]) -> bool:
-    """Can *all* of these tiles be partitioned into valid sets?"""
+def can_arrange(tiles: Sequence[int], backend: Optional[str] = None) -> bool:
+    """Can *all* of these tiles be partitioned into valid sets?
+
+    The Rust core answers with a yes/no version of the same DP, run from both ends of the
+    values at once (proving a "no" is often far quicker from one end)."""
     if sum(tiles) == 0:
         return True
-    return solve(tiles, _EMPTY, with_arrangement=False) is not None
+    if (backend or DEFAULT_BACKEND) == "rust" and hasattr(_core, "can_arrange"):
+        return _core.can_arrange(list(tiles))
+    return solve(tiles, _EMPTY, with_arrangement=False, backend=backend) is not None
 
 
 def arrange(tiles: Sequence[int]) -> Optional[list[list[Placed]]]:

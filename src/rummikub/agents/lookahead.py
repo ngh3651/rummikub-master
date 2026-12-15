@@ -81,6 +81,15 @@ def deal_worlds(obs: Observation, rng: random.Random, worlds: int) -> list[_Worl
     # every unseen tile is in an opponent's rack when the pool is empty: one deal is exact
     if obs.pool_size == 0 and n == 2:
         worlds = 1
+    melded = [bool(obs.melded[p]) for p in opps]
+    core = solver._core
+    if solver.DEFAULT_BACKEND == "rust" and type(rng) is random.Random and hasattr(core, "deal_worlds"):
+        # the same deals, step for step, from the same generator state (CPython's shuffle in Rust)
+        version, internal, gauss = rng.getstate()
+        state, index, hands, alone = core.deal_worlds(list(internal[:-1]), internal[-1], unseen, sizes, worlds,
+                                                      [not m for m in melded], obs.rules.initial_meld)
+        rng.setstate((version, (*state, index), gauss))
+        return [_World(h, melded, a) for h, a in zip(hands, alone)]
     out = []
     for _ in range(worlds):
         rng.shuffle(unseen)
@@ -91,7 +100,6 @@ def deal_worlds(obs: Observation, rng: random.Random, worlds: int) -> list[_Worl
                 c[t] += 1
             k += s
             hands.append(c)
-        melded = [bool(obs.melded[p]) for p in opps]
         no_table = [(not m) and solver.can_meld(h, obs.rules.initial_meld) for h, m in zip(hands, melded)]
         out.append(_World(hands, melded, no_table))
     return out
