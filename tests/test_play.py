@@ -119,3 +119,18 @@ def test_hint_lists_options():
     sess = Session(predict=lambda X: net.predict(np.asarray(X, dtype=np.float32)), seed=1, human_first=True)
     h = json.loads(sess.hint())
     assert h["ok"] and h["options"] and all(0 <= o["win"] <= 1 for o in h["options"])
+
+
+def test_hint_and_ai_show_a_go_out_as_a_certain_win():
+    net = MLP(DIM_V2, (16, 8), seed=1)
+    predict = lambda X: net.predict(np.asarray(X, dtype=np.float32))  # noqa: E731
+    sess = Session(predict=predict, seed=2, human_first=True)
+    sess.g.hands[HUMAN] = counts_from_tiles(T("R10 R11 R12 B9 K9 Y9"))
+    top = json.loads(sess.hint())["options"][0]
+    assert top["wins"] and top["win"] == 1.0 and len(top["tiles"]) == 6 and not top["calibrated"]
+    # the AI side: a rack it can empty is played out at once and reported as 100%
+    sess = Session(predict=predict, seed=3, human_first=False)
+    sess.g.hands[AI] = counts_from_tiles(T("R10 R11 R12 B9 K9 Y9"))
+    assert json.loads(sess.ai_move())["ok"]
+    st = json.loads(sess.state())
+    assert st["done"] and st["winners"] == ["ai"] and sess.ai_estimate == 1.0

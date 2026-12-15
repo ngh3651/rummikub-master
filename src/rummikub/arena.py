@@ -1,10 +1,20 @@
-"""Head-to-head evaluation with seat rotation and confidence intervals."""
+"""Head-to-head evaluation with seat rotation and confidence intervals.
+
+``run_duplicate_parallel`` is the low-noise format for 2 players (PLAN_V2 stage 0): every
+deal is played twice with the racks swapped between the agents, the same seat moving
+first, like duplicate bridge. Most of a deal's luck (who got the good rack, which tiles
+come off the pool first) then cancels out, and the confidence interval is computed over
+deals, not games.
+"""
 
 from __future__ import annotations
 
+import json
 import math
 import time
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional
 
 from .game import Rules, play_game
 
@@ -78,3 +88,91 @@ def run_match_parallel(specs: list[str], games: int, rules: Rules | None = None,
                 wins[i] += r
             turns += t
     return MatchResult(list(specs), games, wins, turns / max(1, games), time.perf_counter() - t0)
+
+
+# ------------------------------------------------------------------ duplicate format (2 players)
+def _play_seated(args):
+    specs, seats, seed, first = args
+    from .agents import make_agent
+
+    agents = [make_agent(specs[i], seed=seed * 31 + s) for s, i in enumerate(seats)]
+    state = play_game(agents, Rules(num_players=len(seats)), seed=seed, first_player=first)
+    rewards = state.rewards()
+    return seed, list(seats), [rewards[seats.index(i)] for i in range(len(specs))], state.turn
+
+
+@dataclass
+class DuplicateResult:
+    names: list[str]
+    deals: int
+    deal_scores: list[float]     # agent 0's mean result over the two seatings of each deal
+    split_deals: int             # deals where each agent won once (the seat decided)
+    mean_turns: float
+    seconds: float
+
+    @property
+    def win_rate(self) -> float:
+        return sum(self.deal_scores) / max(1, self.deals)
+
+    def interval(self, z: float = 1.96) -> tuple[float, float]:
+        n = self.deals
+        if n < 2:
+            return (0.0, 1.0)
+        m = self.win_rate
+        var = sum((x - m) ** 2 for x in self.deal_scores) / (n - 1)
+        half = z * math.sqrt(var / n)
+        return (max(0.0, m - half), min(1.0, m + half))
+
+    def summary(self) -> str:
+        lo, hi = self.interval()
+        plain = wilson(self.win_rate * 2 * self.deals, 2 * self.deals)
+        return (f"{self.deals} deals x 2 seatings = {2 * self.deals} games, {self.mean_turns:.1f} turns/game, "
+                f"{1000 * self.seconds / max(1, 2 * self.deals):.1f} ms/game (wall)\n"
+                f"  {self.names[0]} vs {self.names[1]}: {self.names[0]} wins {self.win_rate:.1%} "
+                f"(95% CI {lo:.1%}-{hi:.1%}; as independent games it would be {plain[0]:.1%}-{plain[1]:.1%})\n"
+                f"  deals won once by each side (decided by the racks): {self.split_deals}/{self.deals}")
+
+
+def run_duplicate_parallel(specs: list[str], deals: int, seed: int = 0, workers: Optional[int] = None,
+                           out: Optional[str] = None) -> DuplicateResult:
+    """2 agents, ``deals`` deals, each played twice with the racks swapped (same first seat).
+
+    With ``out`` every finished game is appended to that JSON-lines file at once, and games
+    already in it are not played again, so a run that was cut off resumes where it stopped."""
+    import multiprocessing as mp
+
+    assert len(specs) == 2, "the duplicate format is for 2 players"
+    jobs = []
+    for d in range(deals):
+        first = d % 2
+        for seats in ((0, 1), (1, 0)):
+            jobs.append((specs, seats, seed + d, first))
+    done: dict[tuple[int, int], tuple[list[float], int]] = {}
+    path = Path(out) if out else None
+    if path and path.exists():
+        for line in path.read_text().splitlines():
+            if line.strip():
+                r = json.loads(line)
+                done[(r["seed"], r["seats"][0])] = (r["rewards"], r["turns"])
+    todo = [j for j in jobs if (j[2], j[1][0]) not in done]
+    t0 = time.perf_counter()
+    f = open(path, "a") if path else None
+    try:
+        if todo:
+            with mp.get_context("fork").Pool(workers) as pool:
+                for seed_, seats, rewards, turns in pool.imap_unordered(_play_seated, todo, chunksize=2):
+                    done[(seed_, seats[0])] = (rewards, turns)
+                    if f:
+                        f.write(json.dumps({"seed": seed_, "seats": seats, "rewards": rewards, "turns": turns}) + "\n")
+                        f.flush()
+    finally:
+        if f:
+            f.close()
+    scores, split, turns = [], 0, 0
+    for d in range(deals):
+        a, ta = done[(seed + d, 0)]
+        b, tb = done[(seed + d, 1)]
+        scores.append((a[0] + b[0]) / 2)
+        split += int(a[0] != b[0] and a[0] + b[0] == 1.0)
+        turns += ta + tb
+    return DuplicateResult(list(specs), deals, scores, split, turns / max(1, 2 * deals), time.perf_counter() - t0)

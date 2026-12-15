@@ -20,17 +20,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from rummikub.ladder import markdown, rate, run_ladder  # noqa: E402
 from rummikub.solver import DEFAULT_BACKEND  # noqa: E402
 
-DEFAULT_AGENTS = ["m5=value:models/m5.npz", "m4=value:models/m4.npz", "m3_v2=value:models/m3_v2.npz",
-                  "tactician", "joker-keeper", "hoarder", "greedy-tiles", "greedy-points", "human75", "human50", "casual-plus"]
+DEFAULT_AGENTS = ["m5x=value:models/m5.npz?t=24&det=1", "m5=value:models/m5.npz", "m4=value:models/m4.npz",
+                  "hoarder99", "tactician99", "tactician", "joker-keeper", "hoarder", "greedy-tiles", "greedy-points",
+                  "human75", "human50", "casual-plus"]
 # bots never used as training opponents, marked with a dagger in the report
-# (m5 added human50 and greedy-points to the training pool)
-HELD_OUT = ["tactician", "joker-keeper", "greedy-tiles", "casual-plus"]
+# (m5 added human50 and greedy-points to the training pool). hoarder99 / tactician99 hold
+# everything back until the whole rack goes out at once: the patient style that beats
+# m5 (PLAN_V2), so every ladder must contain them.
+HELD_OUT = ["hoarder99", "tactician99", "tactician", "joker-keeper", "greedy-tiles", "casual-plus"]
 
 
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--agents", nargs="+", default=DEFAULT_AGENTS)
-    ap.add_argument("--games-2p", type=int, default=200, help="games per pair")
+    ap.add_argument("--games-2p", type=int, default=200, help="games per pair (deals x 2: racks swapped)")
     ap.add_argument("--games-4p", type=int, default=1200, help="total 4-player games")
     ap.add_argument("--held-out", nargs="*", default=HELD_OUT, help="labels never used in training (marked †)")
     ap.add_argument("--out", default="docs/ladder")

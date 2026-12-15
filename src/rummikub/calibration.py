@@ -17,12 +17,23 @@ The tile counts are taken *before* the move, so every option of one decision get
 same correction and their order (the network's choice) never changes. The network's
 *decisions* are unchanged; only the number shown to a person is corrected.
 ``apply`` is pure Python so it also runs in the browser (Pyodide without NumPy).
+
+A fit only knows the tile counts its games reached. Two patient agents rarely let each
+other get below eight tiles, so a fit on such games says nothing about an opponent with
+one tile, and its curve outside the data can point the wrong way. ``fit_display`` stores
+the tile-count range with at least ``min_count`` decisions on each side, and ``apply``
+clamps the counts into it: outside the data the correction stays at its edge value, and
+the agent's own score (which already includes the opponent's chance to go out next
+turn) carries the rest.
 """
 
 from __future__ import annotations
 
 import math
-from typing import Sequence
+from typing import Sequence, Union
+
+# a fit: plain coefficients (older files) or {"coef": [...], "opp_min": [lo, hi], "my_now": [lo, hi]}
+Fit = Union[Sequence[float], dict]
 
 
 def _logit(p: float) -> float:
@@ -34,10 +45,32 @@ def features(v: float, opp_min: int, my_now: int) -> list[float]:
     return [1.0, _logit(v), math.log1p(opp_min), math.log1p(my_now), 1.0 / max(opp_min, 1)]
 
 
-def apply(coef: Sequence[float], v: float, opp_min: int, my_now: int) -> float:
+def _clamp(x: int, bounds) -> int:
+    return x if not bounds else min(max(x, bounds[0]), bounds[1])
+
+
+def apply(fit_: Fit, v: float, opp_min: int, my_now: int) -> float:
+    if isinstance(fit_, dict):
+        coef = fit_["coef"]
+        opp_min, my_now = _clamp(opp_min, fit_.get("opp_min")), _clamp(my_now, fit_.get("my_now"))
+    else:
+        coef = fit_
     # zip() stops at len(coef), so an older 4-coefficient fit still works
     z = sum(c * x for c, x in zip(coef, features(v, opp_min, my_now)))
     return 1.0 / (1.0 + math.exp(-max(-30.0, min(30.0, z))))
+
+
+def support(values: Sequence[int], min_count: int = 50) -> list[int]:
+    """[lo, hi]: the tile counts with at least ``min_count`` decisions at or beyond each end."""
+    s = sorted(int(x) for x in values)
+    k = min(max(min_count, 1), len(s)) - 1
+    return [s[k], s[len(s) - 1 - k]]
+
+
+def fit_display(rows: Sequence[tuple[float, int, int, float]], min_count: int = 50) -> dict:
+    """``fit`` plus the tile-count range it may be trusted on (see the module notes)."""
+    return {"coef": fit(rows), "opp_min": support([r[1] for r in rows], min_count),
+            "my_now": support([r[2] for r in rows], min_count)}
 
 
 def fit(rows: Sequence[tuple[float, int, int, float]], l2: float = 1e-3, iters: int = 50) -> list[float]:

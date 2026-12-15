@@ -172,7 +172,9 @@ function render() {
     $("poolCount").textContent = `더미 ${S.pool}장`;
     const est = $("aiEst");
     est.hidden = S.ai_estimate == null;
-    if (S.ai_estimate != null) est.textContent = `AI가 보는 AI 승률 ${(S.ai_estimate * 100).toFixed(0)}%`;
+    if (S.ai_estimate != null)
+      est.textContent = `AI가 보는 AI 승률 ${(S.ai_estimate * 100).toFixed(0)}%` +
+        (S.ai_risk != null ? ` · 내가 곧바로 끝낼 확률(AI 추정) ${Math.round(S.ai_risk * 100)}%` : "");
     $("meldInfo").textContent = S.melded[0] ? "" : `등록 전 · ${lastCheck ? lastCheck.meld_points : 0}/${S.initial_meld}점`;
   }
   const ch = changed();
@@ -532,16 +534,24 @@ async function onHint() {
   setStatus("");
   render();
   const card = $("modalCard");
-  const calibrated = res.options.length && res.options[0].calibrated;
+  const calibrated = res.options.some((o) => o.calibrated);
+  const anyRisk = res.options.some((o) => o.risk != null);
   card.innerHTML = "<h2>AI 추천</h2><p class='muted'>학습한 AI가 내 자리라면 어떻게 할지와 내 예상 승률이에요. " +
     (calibrated
-      ? "승률은 지금 상대와 실제로 수백 판 둬 본 결과로 보정했고, 추천대로 계속 둔다고 가정한 값이에요 (탐색 없이 한 수만 본 값이라 대략적이에요).</p>"
-      : "AI끼리 둔다고 가정한 값이라 대략적이에요.</p>");
+      ? "승률은 지금 상대와 실제로 수백 판 둬 본 결과로 보정했고, 추천대로 계속 둔다고 가정한 값이에요 (탐색 없이 한 수만 본 값이라 대략적이에요). "
+      : "AI끼리 둔다고 가정한 값이라 대략적이에요. ") +
+    "패를 다 내서 끝나는 수는 규칙상 승리라 100%예요." +
+    (anyRisk ? " \"상대가 바로 끝낼 확률\"은 안 보이는 타일을 상대 패로 여러 번 나눠 보고, 이 수 다음 차례에 상대가 패를 다 낼 수 있는 경우를 센 값이에요." : "") +
+    "</p>";
   res.options.forEach((o, i) => {
     const d = document.createElement("div");
     d.className = "opt";
-    const what = o.draw ? (S.pool ? "한 장 먹기" : "패스") : `${o.tiles.length}장 내기 · ${o.steps.length}단계`;
-    d.innerHTML = `<div><span class="win">${(o.win * 100).toFixed(1)}%</span> · ${i === 0 ? "최선 · " : ""}${what}</div>`;
+    const what = o.wins
+      ? `${o.tiles.length}장 내고 끝내기 (승리) · ${o.steps.length}단계`
+      : o.draw ? (S.pool ? "한 장 먹기" : "패스") : `${o.tiles.length}장 내기 · ${o.steps.length}단계`;
+    const risk = o.risk != null && !o.wins ? ` · 상대가 바로 끝낼 확률 ${Math.round(o.risk * 100)}%` : "";
+    const pct = o.wins ? "100%" : `${(o.win * 100).toFixed(1)}%`;
+    d.innerHTML = `<div><span class="win">${pct}</span> · ${i === 0 ? "최선 · " : ""}${what}<span class="muted">${risk}</span></div>`;
     if (!o.draw) {
       const ts = document.createElement("div");
       ts.className = "tiles";
@@ -701,7 +711,8 @@ function renderGuide() {
   box.hidden = false;
   const left = guide.steps.length;
   const done = left === 0;
-  $("guideTitle").textContent = `AI 추천 따라 놓기 · ${done ? "완성" : "남은 단계 " + left} · 예상 승률 ${(guide.win * 100).toFixed(1)}%` + (guide.msg ? " · " + guide.msg : "");
+  const winText = guide.win >= 1 ? "끝내기 (승리)" : `예상 승률 ${(guide.win * 100).toFixed(1)}%`;
+  $("guideTitle").textContent = `AI 추천 따라 놓기 · ${done ? "완성" : "남은 단계 " + left} · ${winText}` + (guide.msg ? " · " + guide.msg : "");
   $("guideText").textContent = done
     ? "다 놓았어요. 완료를 누르면 이 수로 둡니다."
     : guide.steps[0].text + " (직접 끌어 옮기거나 다음을 누르세요)";

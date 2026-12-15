@@ -34,6 +34,8 @@ PY_FILES = [
     "rummikub/moves.py",
     "rummikub/agents/__init__.py",
     "rummikub/agents/candidates.py",
+    "rummikub/agents/lookahead.py",
+    "rummikub/agents/endgame.py",
     "rummikub/calibration.py",
     "rummikub_core.py",  # browser shim that forwards to solver.wasm
 ]

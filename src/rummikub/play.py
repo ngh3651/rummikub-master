@@ -37,6 +37,9 @@ from .tiles import (
 )
 
 HUMAN, AI = 0, 1
+# the beta AI and its hints: check the opponent's immediate go-out for the 6 best moves in
+# 24 dealt worlds, and give the same position the same move (agents/lookahead.py)
+THREAT_WORLDS = 24
 
 
 def _sort_key(p: Placed):
@@ -125,7 +128,8 @@ class Session:
                                first_player=HUMAN if human_first else AI)
         self.predict = predict
         if opponent == "value" and predict is not None:
-            self.ai = LiteValueAgent(predict, version=2, seed=self.rng.randrange(2**31))
+            self.ai = LiteValueAgent(predict, version=2, seed=self.rng.randrange(2**31),
+                                     threat_worlds=THREAT_WORLDS, deterministic=True)
             self.opponent = "value"
         else:
             self.ai = GreedyAgent("tiles")
@@ -134,6 +138,7 @@ class Session:
         self.log: list[dict] = []
         self.last_ai_tiles: list[int] = []
         self.ai_estimate: Optional[float] = None
+        self.ai_risk: Optional[float] = None
 
     # ------------------------------------------------------------------ views
     def state(self) -> str:
@@ -151,6 +156,7 @@ class Session:
             "log": self.log[-30:],
             "last_ai_tiles": self.last_ai_tiles,
             "ai_estimate": self.ai_estimate if self.opponent == "value" else None,
+            "ai_risk": self.ai_risk if self.opponent == "value" else None,
             "initial_meld": self.rules.initial_meld,
         }
         if g.done:
@@ -231,12 +237,11 @@ class Session:
             return json.dumps({"ok": False})
         obs = g.observation(AI)
         if isinstance(self.ai, LiteValueAgent):
-            scored = self.ai.evaluate(obs)
-            v, choice = scored[0]
+            best = self.ai.analyse(obs, prune=True)[0]
             # same correction as the hints (AI-vs-AI fit), so both numbers tell one story
-            coef = self.calibration.get("value")
-            self.ai_estimate = _calibration.apply(coef, v, total(g.hands[HUMAN]), total(g.hands[AI])) if coef else v
-            act = Action.draw() if choice is None else Action.put(choice)
+            self.ai_estimate = self._shown_win(best, "value", total(g.hands[HUMAN]), total(g.hands[AI]))
+            self.ai_risk = best.risk
+            act = Action.draw() if best.play is None else Action.put(best.play)
         else:
             act = self.ai.act(obs)
         empty = not g.pool
@@ -262,19 +267,31 @@ class Session:
             return json.dumps({"ok": False, "steps": []})
         return json.dumps({"ok": True, "steps": _steps_json(cur, plan)})
 
+    def _shown_win(self, option, opponent: str, opp_tiles: int, mine: int) -> float:
+        """The win estimate shown to a person: exactly 1 for a move that empties the rack,
+        else the agent's score with the per-opponent display correction."""
+        if option.wins:
+            return 1.0
+        coef = self.calibration.get(opponent)
+        return _calibration.apply(coef, option.score, opp_tiles, mine) if coef else option.score
+
     def hint(self) -> str:
-        """The value network's view of the human's options: top plays with win estimates."""
+        """The value network's view of the human's options: top plays with win estimates,
+        and for each the chance that the opponent could go out right after it."""
         g = self.g
         if self.predict is None or g.done or g.current != HUMAN:
             return json.dumps({"ok": False, "options": []})
-        agent = LiteValueAgent(self.predict, version=2, seed=g.turn)
-        scored = agent.evaluate(g.observation(HUMAN))
+        agent = LiteValueAgent(self.predict, version=2, seed=g.turn, threat_worlds=THREAT_WORLDS,
+                               deterministic=True)
+        analysed = agent.analyse(g.observation(HUMAN))
         options = []
         coef = self.calibration.get(self.opponent)
         opp_tiles, mine = total(g.hands[AI]), total(g.hands[HUMAN])
-        for v, S in scored[:4]:
-            win = _calibration.apply(coef, v, opp_tiles, mine) if coef else v
-            item = {"win": win, "raw": v, "calibrated": bool(coef), "draw": S is None}
+        for o in analysed[:4]:
+            S = o.play
+            win = self._shown_win(o, self.opponent, opp_tiles, mine)
+            item = {"win": win, "raw": o.score, "value": o.value, "risk": o.risk, "wins": o.wins,
+                    "calibrated": bool(coef) and not o.wins, "draw": S is None}
             if S is not None:
                 item["tiles"] = [_tile_json(t) for t in _tiles_of(S)]
                 if g.melded[HUMAN]:

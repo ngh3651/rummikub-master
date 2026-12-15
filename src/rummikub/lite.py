@@ -14,6 +14,8 @@ from typing import Callable, Optional, Sequence
 
 from . import solver
 from .agents.candidates import candidate_plays
+from .agents import endgame as _endgame
+from .agents.lookahead import Option, apply_threat, position_seed
 from .game import Action, Observation, Rules
 from .tiles import NUM_TYPES
 
@@ -71,12 +73,20 @@ class LiteValueAgent:
     name = "value"
 
     def __init__(self, predict: Predict, version: int = 2, n_random: int = 12,
-                 epsilon: float = 0.0, seed: Optional[int] = None):
+                 epsilon: float = 0.0, seed: Optional[int] = None, take_wins: bool = True,
+                 threat_worlds: int = 0, threat_top: int = 6, deterministic: bool = False,
+                 endgame: bool = False):
         self.predict = predict
         self.version = version
         self.n_random = n_random
         self.epsilon = epsilon
         self.rng = random.Random(seed)
+        self.take_wins = take_wins
+        self.threat_worlds = threat_worlds
+        self.threat_top = threat_top
+        self.deterministic = deterministic
+        # 2 players, empty pool: everything is known, read two plies ahead (endgame.py)
+        self.endgame = endgame
 
     def _after_play(self, obs: Observation, S) -> list[float]:
         me = obs.player
@@ -99,6 +109,10 @@ class LiteValueAgent:
             pool -= 1
         return encode_list(obs.rules, me, hand, obs.table, obs.melded, sizes, pool, self.version)
 
+    def _value_after(self, view: Observation, S) -> float:
+        x = self._after_draw(view, None) if S is None else self._after_play(view, S)
+        return float(self.predict([x])[0])
+
     def draw_value(self, obs: Observation) -> float:
         if obs.pool_size == 0:
             return float(self.predict([self._after_draw(obs, None)])[0])
@@ -108,22 +122,36 @@ class LiteValueAgent:
         w = [unseen[t] for t in types]
         return float(sum(float(a) * b for a, b in zip(p, w)) / sum(w))
 
-    def evaluate(self, obs: Observation) -> list[tuple[float, Optional[list[int]]]]:
-        """[(estimated win probability, play or None for draw)], best first."""
-        plays = candidate_plays(obs, self.rng, self.n_random)
-        out: list[tuple[float, Optional[list[int]]]] = [(self.draw_value(obs), None)]
+    def analyse(self, obs: Observation, prune: bool = False) -> list[Option]:
+        """Every candidate move with its value, risk and score, best first. ``prune=True``
+        when only the best move is needed (fewer threat checks, same choice)."""
+        rng = random.Random(position_seed(obs)) if self.deterministic else self.rng
+        plays = candidate_plays(obs, rng, self.n_random)
+        out = [Option(self.draw_value(obs), None)]
         if plays:
+            n = sum(obs.hand)
             for v, S in zip(self.predict([self._after_play(obs, S) for S in plays]), plays):
-                out.append((float(v), S))
-        out.sort(key=lambda x: -x[0])
+                wins = self.take_wins and sum(S) == n
+                out.append(Option(1.0 if wins else float(v), S, wins=wins))
+        out.sort(key=lambda o: (-o.score, not o.wins))  # a win first, even against a saturated 1.0
+        if self.endgame and _endgame.applies(obs) and not out[0].wins:
+            extra = _endgame.points_play(obs)
+            if extra is not None and all(o.play != extra for o in out):
+                out.append(Option(self._value_after(obs, extra), extra))
+            _endgame.rescore(obs, out, self._value_after, rng)
+        elif self.threat_worlds:
+            apply_threat(obs, out, rng, self.threat_worlds, self.threat_top, prune=prune)
         return out
 
+    def evaluate(self, obs: Observation) -> list[tuple[float, Optional[list[int]]]]:
+        """[(score, play or None for draw)], best first (see ``ValueAgent.evaluate``)."""
+        return [(o.score, o.play) for o in self.analyse(obs)]
+
     def act(self, obs: Observation) -> Action:
-        scored = self.evaluate(obs)
-        if self.epsilon and self.rng.random() < self.epsilon:
-            _, choice = self.rng.choice(scored)
-        else:
-            _, choice = scored[0]
+        options = self.analyse(obs, prune=not self.epsilon)
+        choice = options[0].play
+        if self.epsilon and not options[0].wins and self.rng.random() < self.epsilon:
+            choice = self.rng.choice(options).play
         return Action.put(choice) if choice is not None else Action.draw()
 
 

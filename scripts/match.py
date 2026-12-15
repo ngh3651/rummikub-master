@@ -2,6 +2,10 @@
 
     python scripts/match.py value:models/m3_v2.npz tactician --games 500
     python scripts/match.py "search:models/m4.npz?k=3&d=8" tactician tactician tactician --games 400
+    python scripts/match.py "value:models/m5.npz?t=24&det=1" hoarder99 --duplicate 500 --out runs/m5x_h99.jsonl
+
+``--duplicate N`` (2 players): N deals, each played twice with the racks swapped; the
+interval is computed over deals (much tighter for the same number of games).
 """
 
 import argparse
@@ -14,7 +18,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from rummikub.arena import run_match_parallel  # noqa: E402
+from rummikub.arena import run_duplicate_parallel, run_match_parallel  # noqa: E402
 from rummikub.game import Rules  # noqa: E402
 
 
@@ -24,8 +28,14 @@ def main() -> None:
     ap.add_argument("--games", type=int, default=400)
     ap.add_argument("--seed", type=int, default=4242)
     ap.add_argument("--workers", type=int, default=None)
+    ap.add_argument("--duplicate", type=int, default=0, metavar="DEALS",
+                    help="2 players: play DEALS deals twice each with the racks swapped")
+    ap.add_argument("--out", default=None, help="--duplicate: append every game here and resume from it")
     a = ap.parse_args()
-    r = run_match_parallel(a.agents, a.games, Rules(num_players=len(a.agents)), seed=a.seed, workers=a.workers)
+    if a.duplicate:
+        r = run_duplicate_parallel(a.agents, a.duplicate, seed=a.seed, workers=a.workers, out=a.out)
+    else:
+        r = run_match_parallel(a.agents, a.games, Rules(num_players=len(a.agents)), seed=a.seed, workers=a.workers)
     print(r.summary(), flush=True)
 
 
