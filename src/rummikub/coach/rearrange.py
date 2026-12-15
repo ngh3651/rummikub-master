@@ -27,8 +27,10 @@ of den Hertog & Hulshof, *Solving Rummikub problems by integer linear programmin
 * optionally ``y_t`` - how many rack tiles of type ``t`` to play (free mode, used to
   propose "simpler" plays that trade tiles for fewer drags).
 
-Solved with HiGHS through ``scipy.optimize.milp``. Without SciPy a fallback uses the
-DP solver's arrangement plus greedy anchoring (correct but not minimal).
+Solved with HiGHS through ``scipy.optimize.milp``. Without SciPy (the phone app)
+``repair.py`` searches for small changes to the table as it stands and keeps whole
+sets standing greedily; the best of those and of the old fallback (the DP solver's
+arrangement plus greedy anchoring) is used - legal, and usually as short as the ILP.
 """
 
 from __future__ import annotations
@@ -201,6 +203,15 @@ def _gain(p: Pattern, piece: Counts) -> int:
     return sum(min(n, piece[t]) for t, n in p.counts)
 
 
+def _pattern_of(placed: Sequence[Placed]) -> Pattern:
+    """A laid-out set (e.g. from ``solver.arrange``) as a Pattern."""
+    real = [t for t, _ in placed if t != JOKER]
+    reps = [r for _, r in placed]
+    is_run = len(reps) > 1 and len({color_of(r) for r in reps}) == 1 and \
+        len({value_of(r) for r in reps}) == len(reps)
+    return _mk(real, placed, len(placed) - len(real), is_run)
+
+
 # ---------------------------------------------------------------------------- planners
 
 def plan(
@@ -239,8 +250,30 @@ def plan(
             if res is None:
                 return None
             play = res.used
-        return _plan_fallback(current, play)
+        return _plan_without_ilp(current, play, gain_fn, time_limit)
     return _plan_ilp(current, rack, play, play_weight, drag_cost, time_limit, gain_fn)
+
+
+SEARCH_SECONDS = 0.15   # time cap for repair.plan_search when there is no ILP solver
+
+
+def _plan_without_ilp(current, play, gain_fn, time_limit) -> Optional[Rearrangement]:
+    """Best of the search planners in ``repair.py`` and the old fallback (most tiles kept)."""
+    from .repair import plan_keep, plan_search  # repair imports this module
+
+    t0 = time.perf_counter()
+    best = None
+    for make in (lambda: plan_search(current, play, gain_fn, time_limit=min(time_limit, SEARCH_SECONDS)),
+                 lambda: plan_keep(current, play, gain_fn),
+                 lambda: _plan_fallback(current, play, gain_fn)):
+        r = make()
+        if r is not None and (best is None or r.kept > best.kept):
+            best = r
+        if best is not None and best.optimal:
+            break
+    if best is not None:
+        best.seconds = time.perf_counter() - t0
+    return best
 
 
 def _plan_initial_meld(current, rack, play, min_points) -> Optional[Rearrangement]:
@@ -258,7 +291,7 @@ def _plan_initial_meld(current, rack, play, min_points) -> Optional[Rearrangemen
     return Rearrangement(targets, used, table_size, table_size, True, "initial-meld")
 
 
-def _plan_fallback(current, play) -> Optional[Rearrangement]:
+def _plan_fallback(current, play, gain_fn=None) -> Optional[Rearrangement]:
     t0 = time.perf_counter()
     table = _counts([t for s in current for t in s])
     arr = solver.arrange([a + b for a, b in zip(table, play)])
@@ -271,6 +304,8 @@ def _plan_fallback(current, play) -> Optional[Rearrangement]:
         tc = _counts([t for t, _ in tg.placed])
         for ci, pc in enumerate(pieces):
             g = sum(min(a, b) for a, b in zip(tc, pc))
+            if g and gain_fn is not None:
+                g = min(g, gain_fn(_pattern_of(tg.placed), Anchor(ci, 0, len(current[ci]))))
             if g:
                 pairs.append((g, ti, ci))
     pairs.sort(reverse=True)

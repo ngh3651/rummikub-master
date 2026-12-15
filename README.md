@@ -103,6 +103,8 @@ greedy를 65% 이깁니다. 그래서 이제는 스타일이 다른 여러 상�
 
 * **끌기 횟수가 가장 적은 재배치**: 같은 타일을 내는 배치 중 사람이 가장 적게 끌어도 되는 배치를 정수계획법(HiGHS)으로
   고른다. 런을 한 장 빼서 둘로 쪼개기, 조커 자리 바꾸기, 격자 칸·여백까지 반영. 국면당 중앙값 0.01초.
+  정수계획 풀이기가 없는 폰에서는 "지금 판을 최소한만 바꾸는" 탐색 계획기가 대신하며, 무작위 판 120개 중 118개에서
+  같은 끌기 수를 찾는다.
 * **시간 인식**: 후보마다 AI 승률과 예상 소요 시간을 같이 계산해, 남은 시간 안에 끝나기 어려우면 간단한 수를 같이 보여 준다.
 * **화면 인식**: 템플릿 매칭 + 규칙 교정(세트 유효성, 타일당 2장). 망가뜨린 합성 화면 4,124타일에서 99.85%.
   **공식 앱 실제 스크린샷**: 격자 칸 검사로 타일을 찾고, 아바타 고리로 차례, 아바타 위 숫자로 남은 초를 읽는다.
@@ -124,6 +126,20 @@ python scripts/coach_replay.py --frames frames --fps 4 --players 2 --turn-second
 마우스로 둘 수 있음), 인원·턴 제한을 물은 뒤 코치를 켠다. 미리 할 것: 폰의 USB 디버깅 켜기 + USB 연결,
 [Python 3.10+](https://www.python.org/downloads/) 설치("Add to PATH" 체크),
 [scrcpy 윈도우용](https://github.com/Genymobile/scrcpy/releases) zip을 다운로드 폴더·바탕화면·저장소 폴더 중 한 곳에 압축 풀기.
+
+## 개발 중: 폰 하나로 쓰는 코치 (안드로이드 앱, M8)
+
+PC 없이 **폰 화면 위에 직접** 안내를 그린다: 지금 집을 타일은 노랗게 빛나고, 화살표가 놓을 칸을 가리킨다.
+한 장을 옮기면 화면에서 확인한 뒤 다음 단계를 보여 준다. 화면 공유(MediaProjection)로 게임을 읽고, 이 저장소의
+Python 코치를 폰 안에서 그대로 돌린다(Chaquopy, NumPy만 사용). 터치는 표시를 통과해 게임으로 간다.
+
+* **설치**: 폰 브라우저로 [rummikub-coach.apk](https://github.com/ngh3651/rummikub-master/releases/download/android-latest/rummikub-coach.apk)
+  (`main`에 커밋될 때마다 CI가 새로 빌드해 사전 릴리스 `android-latest`에 올린다). 사용법: [docs/ANDROID.md](docs/ANDROID.md)
+* **폰용 Python**: SciPy·Pillow 없이 같은 결과를 내는 NumPy 구현(`coach/vision/ndi.py`)과 정수계획 없는 재배치
+  계획기(`coach/repair.py`). 실제 게임 녹화 450프레임을 폰 경로로 다시 돌리면 프레임당 중앙값 0.08초(PC).
+* **검증**: CI가 APK를 빌드하고, 안드로이드 에뮬레이터에서 Python 코치 실행과 오버레이 그림(타일 테두리·화살표·
+  버튼 위치의 픽셀)을 시험한다. 실기기(갤럭시 S25) 시험은 아직.
+* 연습 모드(컴퓨터 상대)와 복기용. 다른 사람과의 대전에서 쓰는 것은 공정하지 않다.
 
 ## 빠른 시작
 
@@ -171,12 +187,14 @@ src/rummikub/
   play.py      사람 vs AI 세션 (규칙 검사, 테이블 배치 유지, AI 추천)
   moves.py     "테이블 전 → 후"를 사람이 따라 할 이동 단계로 (베타의 단계별 추천)
   arena.py     대전·승률·신뢰구간 (멀티프로세스)
-  coach/       실시간 코치: board(격자) · rearrange(최소 끌기 ILP) · steps(한 장씩 안내) · tracker(화면 확인)
-               · advisor(추천+시간) · session(상태 기계) · capture(adb/창 캡처) · vision/(인식·교정·합성 화면)
+  coach/       실시간 코치: board(격자) · rearrange(최소 끌기 ILP) · repair(ILP 없는 최소 끌기 탐색, 폰용)
+               · steps(한 장씩 안내) · tracker(화면 확인) · advisor(추천+시간) · session(상태 기계)
+               · capture(adb/창 캡처) · mobile(폰 앱이 부르는 입구) · vision/(인식·교정·합성 화면, ndi = NumPy판 SciPy 연산)
 rust/          같은 솔버의 Rust 이식 (PyO3, maturin)
 tests/         브루트포스 대조, 규칙 테스트, Python↔Rust 대조
 models/        학습된 가중치
 web/           브라우저 베타 (UI, Pyodide 워커, solver-wasm = Rust 솔버 → WebAssembly)
+android/       폰 화면 위 코치 앱 (Kotlin + Chaquopy, 화면 캡처·오버레이)
 profiles/      공식 앱 화면 프로필(JSON)과 글자 템플릿 (사용자 스크린샷으로 보정)
 docs/          로드맵, 코치 설계(COACH.md)
 ```

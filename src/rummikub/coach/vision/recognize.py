@@ -27,8 +27,9 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 import numpy as np
-from PIL import Image
-from scipy import ndimage
+
+# scipy.ndimage / Pillow on a PC, the same operations in plain numpy on the phone (ndi.py)
+from .ndi import ndimage, resize_box
 
 from ...tiles import COLOR_NAMES, JOKER, NUM_TYPES, Counts, tile_type
 from ..board import Board, Cell
@@ -68,6 +69,29 @@ class ScreenRead:
     dragging: bool = False                      # a tile off the table lattice: someone is moving it
 
 
+@dataclass
+class BoardGeometry:
+    """Where the table cells are on screen (pixels), so a cell can be pointed at even when it
+    is empty (the phone overlay draws "drop it here" boxes from this)."""
+
+    x0: float                                   # left / top of the tile in cell (0, 0)
+    y0: float
+    px: float                                   # cell pitch
+    py: float
+    tw: float                                   # tile size
+    th: float
+    rows: int
+    cols: int
+    exact: bool = True                          # False: guessed, no tile seen on the table yet
+
+    def cell_box(self, cell: Cell) -> tuple[float, float, float, float]:
+        r, c = cell
+        if not self.exact:                      # a guess: keep it on the table area
+            r, c = min(max(r, 0), self.rows - 1), min(max(c, 0), self.cols - 1)
+        x, y = self.x0 + c * self.px, self.y0 + r * self.py
+        return x, y, x + self.tw, y + self.th
+
+
 # ---------------------------------------------------------------------------- glyphs
 
 def _normalise(mask: np.ndarray) -> Optional[np.ndarray]:
@@ -81,7 +105,7 @@ def _normalise(mask: np.ndarray) -> Optional[np.ndarray]:
     h, w = m.shape
     scale = min(GLYPH / h, GLYPH_W / w)
     th, tw = max(1, int(round(h * scale))), max(1, int(round(w * scale)))
-    small = np.asarray(Image.fromarray(m).resize((tw, th), Image.BOX), dtype=np.float32)
+    small = resize_box(m, (tw, th))
     out = np.zeros((GLYPH, GLYPH_W), np.float32)
     y0, x0 = (GLYPH - th) // 2, (GLYPH_W - tw) // 2
     out[y0:y0 + th, x0:x0 + tw] = small
@@ -158,6 +182,8 @@ class Recognizer:
     def __init__(self, profile: ScreenProfile, templates: Templates):
         self.p = profile
         self.t = templates
+        self.board_geometry: Optional[BoardGeometry] = None   # table cells of the last frame read
+        self._frame_size: Optional[tuple[int, int]] = None     # (W, H) of the last frame read
 
     # -- helpers ------------------------------------------------------------------
     def _px(self, box, W, H):
@@ -411,8 +437,12 @@ class Recognizer:
     def locate(self, img, area: str):
         """Tiles of the table or the rack: [(box in screen pixels, cell)], (rows, cols), dragging."""
         H, W = img.shape[:2]
+        if area == "board":
+            self._frame_size = (W, H)
         if self.p.detect != "lattice":
             box, grid = (self.p.board, self.p.board_grid) if area == "board" else (self.p.rack, self.p.rack_grid)
+            if area == "board":
+                self.board_geometry = self._grid_geometry(W, H)
             return [(b, self._cell(b, box, grid, W, H)) for b in self.find_tiles(img, box, grid)], grid, False
         box = self.p.board if area == "board" else (self.p.rack_area or self.p.rack)
         x0, y0, _, _ = self._px(box, W, H)
@@ -420,11 +450,15 @@ class Recognizer:
         if area == "board" and lat is None:
             lat = getattr(self, "_last_board", None)   # empty table: keep the last lattice
             if lat is None:
+                self.board_geometry = None
                 return [], self.p.board_grid, False
+            self.board_geometry = BoardGeometry(x0 + lat[0], y0 + lat[1], *lat[2:8])
             return [], (lat[6], lat[7]), False
         if lat is None:
             return [], self.p.rack_grid, False
         ox, oy, px_, py_, tw, th, rows, cols, dragging = lat
+        if area == "board":
+            self.board_geometry = BoardGeometry(x0 + ox, y0 + oy, px_, py_, tw, th, rows, cols)
         face = ndimage.binary_fill_holes(self._face_mask(img[y0:y0 + int(oy + rows * py_ + th),
                                                            x0:x0 + int(ox + cols * px_ + tw)]))
         if area == "rack":
@@ -444,6 +478,41 @@ class Recognizer:
                 self._last_board = lat                 # a settled table (not the deal animation)
         return ([((b[0] + x0, b[1] + y0, b[2] + x0, b[3] + y0), cell) for b, cell in found],
                 (rows, cols), dragging)
+
+    # -- where the table cells are (for pointing at them) --------------------------------
+    def _grid_geometry(self, W, H) -> BoardGeometry:
+        x0, y0, x1, y1 = self._px(self.p.board, W, H)
+        rows, cols = self.p.board_grid
+        cw, ch = (x1 - x0) / cols, (y1 - y0) / rows
+        return BoardGeometry(x0, y0, cw, ch, cw, ch, rows, cols)
+
+    def geometry(self, W: Optional[int] = None, H: Optional[int] = None) -> BoardGeometry:
+        """The table cells on screen (pixels) for the last frame read. Before any tile has been on
+        the table the lattice is unknown: then it is guessed from the rack's tile size (the app
+        shows an empty or sparse table at the rack's scale) and marked ``exact=False``."""
+        if W is None or H is None:
+            if self._frame_size is None:
+                raise ValueError("no frame read yet: pass the frame size")
+            W, H = self._frame_size
+        if self.p.detect != "lattice":
+            return self._grid_geometry(W, H)
+        if self.board_geometry is not None and self._frame_size == (W, H):
+            return self.board_geometry
+        x0, y0, x1, y1 = self._px(self.p.board, W, H)
+        px_ = self.p.rack_pitch * W if self.p.rack_pitch > 0 else (x1 - x0) / self.p.board_grid[1]
+        th = px_ / self.p.lattice_ratio[0]
+        py_, tw = self.p.lattice_ratio[1] * th, self.p.tile_ratio * th
+        cols = max(1, int((x1 - x0 - tw) // px_) + 1)
+        rows = max(1, int((y1 - y0 - th) // py_) + 1)
+        # the app centres its lattice on the table area (2-player recording: first row 54 px down
+        # at 1170 px wide, as centring predicts; 4 players: 6 x 20 cells fill the area exactly)
+        gx = x0 + (x1 - x0 - (cols - 1) * px_ - tw) / 2
+        gy = y0 + (y1 - y0 - (rows - 1) * py_ - th) / 2
+        return BoardGeometry(gx, gy, px_, py_, tw, th, rows, cols, exact=False)
+
+    def cell_box(self, cell: Cell, W: Optional[int] = None, H: Optional[int] = None):
+        """Screen box (x0, y0, x1, y1) of a table cell, occupied or not."""
+        return self.geometry(W, H).cell_box(cell)
 
     def _cell(self, box_px, area_box, grid, W, H) -> Cell:
         x0, y0, x1, y1 = self._px(area_box, W, H)

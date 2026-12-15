@@ -1,0 +1,139 @@
+name: android app
+
+# Builds the phone overlay app (android/), tests it on an emulator, and publishes the APK of
+# every main build as the pre-release "android-latest", so the phone can always download
+#   https://github.com/<owner>/<repo>/releases/download/android-latest/rummikub-coach.apk
+
+on:
+  pull_request:
+    paths:
+      - "android/**"
+      - "src/rummikub/**"
+      - "models/**"
+      - "profiles/**"
+      - ".github/workflows/android.yml"
+  push:
+    branches: [main]
+    paths:
+      - "android/**"
+      - "src/rummikub/**"
+      - "models/**"
+      - "profiles/**"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  # a newer push to a pull request replaces the older run; main builds always finish
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      # Chaquopy compiles the Python sources with the same Python version the app ships (3.13)
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build the APK and run the unit tests
+        working-directory: android
+        run: ./gradlew --stacktrace :app:assembleDebug :app:testDebugUnitTest
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rummikub-coach-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: unit-test-reports
+          path: android/app/build/reports/tests/
+          if-no-files-found: ignore
+
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Build the app and test APKs (before the emulator starts)
+        working-directory: android
+        run: ./gradlew --stacktrace :app:assembleDebug :app:assembleDebugAndroidTest
+      - name: Instrumented tests (Python on the device, overlay drawings)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          working-directory: android
+          # every line runs on its own: keep going after a failure to collect the pictures, fail at the end
+          script: |
+            mkdir -p ../overlay-screenshots
+            ./gradlew :app:connectedDebugAndroidTest -Pandroid.injected.androidTest.leaveApksInstalledAfterRun=true || touch /tmp/test-failed
+            adb pull /sdcard/Android/data/io.github.ngh3651.rummikubcoach/files/overlay ../overlay-screenshots/files || true
+            adb pull /sdcard/googletest/test_outputfiles ../overlay-screenshots/test-storage || true
+            adb logcat -d RummikubCoachTest:V python.stdout:V python.stderr:V TestRunner:V AndroidRuntime:V '*:E' > ../overlay-screenshots/logcat.txt || true
+            test ! -f /tmp/test-failed
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: overlay-screenshots
+          path: |
+            overlay-screenshots/
+            android/app/build/outputs/connected_android_test_additional_output/
+            android/app/build/reports/androidTests/
+          if-no-files-found: warn
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: rummikub-coach-apk
+          path: apk
+      - name: Publish as the "android-latest" pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cp apk/app-debug.apk rummikub-coach.apk
+          cat > notes.md <<EOF
+          main 브랜치의 최신 커밋(${GITHUB_SHA::7})으로 자동으로 만든 안드로이드 앱이에요.
+
+          폰에서 아래 **rummikub-coach.apk** 를 눌러 내려받고 설치하세요. 예전 버전 위에 그대로 덮어 설치돼요.
+          사용법: [docs/ANDROID.md](https://github.com/${GITHUB_REPOSITORY}/blob/main/docs/ANDROID.md)
+          EOF
+          gh release delete android-latest --cleanup-tag --yes || true
+          gh release create android-latest rummikub-coach.apk \
+            --prerelease \
+            --target "$GITHUB_SHA" \
+            --title "루미큐브 코치 (안드로이드) 최신 빌드" \
+            --notes-file notes.md

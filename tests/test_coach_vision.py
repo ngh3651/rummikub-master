@@ -5,8 +5,7 @@ import random
 import numpy as np
 import pytest
 
-pytest.importorskip("scipy")
-pytest.importorskip("PIL")
+pytest.importorskip("PIL")   # renders the test screens; the reader itself needs numpy only (vision/ndi.py)
 
 from rummikub.coach.board import Board  # noqa: E402
 from rummikub.coach.vision.calibrate import synthetic_templates  # noqa: E402

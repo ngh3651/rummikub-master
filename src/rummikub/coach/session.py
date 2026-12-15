@@ -63,10 +63,22 @@ class CoachSession:
     _now: float = 0.0
     _pool_seen: dict = field(default_factory=dict)  # pool counter readings during this turn
     _mismatch_since: Optional[float] = None    # steady screen whose tiles are not the plan's tiles
+    last_read: Optional[ScreenRead] = None     # the read of the last frame fed (for drawing over the screen)
+    last_update: Optional[str] = None          # this turn's last tracker update kind (done, off_plan, ...)
 
     def __post_init__(self):
         if not self.melded:
             self.melded = [self.rules.initial_meld <= 0] * self.rules.num_players
+
+    @property
+    def turn_owner(self) -> Optional[int]:
+        """Whose turn it is, as the coach has settled it (None until a turn marker was seen)."""
+        return self._turn_owner
+
+    @property
+    def choice(self):
+        """The option being guided this turn (the quick one when the best does not fit in time)."""
+        return None if self.advice is None else (self.advice.quick or self.advice.best)
 
     # ------------------------------------------------------------------ frames
     def feed(self, img: np.ndarray, t: Optional[float] = None) -> list[str]:
@@ -74,6 +86,7 @@ class CoachSession:
         self._now = time.time() if t is None else t
         read = self.recognizer.read(img)
         correct(read)
+        self.last_read = read
         out: list[str] = []
         if read.pool_size is not None and not read.dragging:
             self._pool_seen[read.pool_size] = self._pool_seen.get(read.pool_size, 0) + 1
@@ -121,6 +134,7 @@ class CoachSession:
         self._turn_start_tiles = sum(settled.counts())
         self.state = "waiting"
         self.tracker = None
+        self.last_update = None
         self._mismatch_since = None
         if read.active == me:
             out += self._start_turn(base, seconds=read.timer_seconds)
@@ -178,7 +192,9 @@ class CoachSession:
             upd = self.tracker.observe(read.board, read.rack)
         except Exception as e:  # noqa: BLE001 - never let one bad frame stop the coach
             self.state = "done"
+            self.last_update = "error"
             return [f"다시 계산하다 문제가 생겨서 이번 차례 안내를 멈출게요 ({type(e).__name__})"]
+        self.last_update = upd.kind
         if upd.kind == "dragging":
             if self._mismatch_since is None:
                 self._mismatch_since = self._now
@@ -197,6 +213,7 @@ class CoachSession:
     def _start_turn(self, read: ScreenRead, seconds: Optional[int] = None, again: bool = False) -> list[str]:
         me = self.config.my_seat
         self._mismatch_since = None
+        self.last_update = None
         hello = [] if again else ["내 차례예요"]
         sizes = [s if s is not None else 14 for s in read.hand_sizes[: self.rules.num_players]]
         while len(sizes) < self.rules.num_players:
@@ -214,6 +231,7 @@ class CoachSession:
             self.advice = advise(obs, read.board, self.agent, time_left=time_left, per_drag=self.config.per_drag)
         except Exception as e:  # noqa: BLE001
             self.state = "done"
+            self.last_update = "error"
             return hello + [f"추천을 계산하다 문제가 생겼어요 ({type(e).__name__}). 이번 차례는 직접 두세요"]
         out = hello + [self.advice.summary()]
         choice = self.advice.quick or self.advice.best

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A tile with a glowing outline and a yellow arrow to a target cell. Safe zone: the 66dp circle. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- glow outline around the tile to touch -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M33,35 h22 a5,5 0 0 1 5,5 v32 a5,5 0 0 1 -5,5 h-22 a5,5 0 0 1 -5,-5 v-32 a5,5 0 0 1 5,-5 z"
+        android:strokeWidth="3"
+        android:strokeColor="#FFFFC107" />
+    <!-- the tile -->
+    <path
+        android:fillColor="#FFF3EBD6"
+        android:pathData="M35,38 h18 a3,3 0 0 1 3,3 v30 a3,3 0 0 1 -3,3 h-18 a3,3 0 0 1 -3,-3 v-30 a3,3 0 0 1 3,-3 z" />
+    <!-- its number, drawn as a red bar and dot -->
+    <path
+        android:fillColor="#FFD32F2F"
+        android:pathData="M41,44 h6 v14 h-6 z" />
+    <path
+        android:fillColor="#FFD32F2F"
+        android:pathData="M44,65 m-3,0 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0" />
+    <!-- target cell -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M68,62 h14 a3,3 0 0 1 3,3 v12 a3,3 0 0 1 -3,3 h-14 a3,3 0 0 1 -3,-3 v-12 a3,3 0 0 1 3,-3 z"
+        android:strokeWidth="2.5"
+        android:strokeColor="#FF00E5FF" />
+    <!-- arrow from the tile to the target -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M58,44 Q74,30 75,52"
+        android:strokeLineCap="round"
+        android:strokeWidth="4"
+        android:strokeColor="#FFFFEB3B" />
+    <path
+        android:fillColor="#FFFFEB3B"
+        android:pathData="M69.5,50 L80.5,50 L75,59 Z" />
+</vector>
