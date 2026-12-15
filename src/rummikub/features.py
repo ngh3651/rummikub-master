@@ -123,3 +123,34 @@ def encode(rules: Rules, me: int, hand, table, melded, hand_sizes, pool_size: in
         x[k:k + N_MOBILITY] = (mobility(rules, h, t, bool(melded[me])) if mobility_k is None
                                else mobility_of(mobility_k, int(h.sum())))
     return x
+
+
+def encode_draws(rules: Rules, me: int, hand, table, melded, hand_sizes, pool_size: int, version: int,
+                 types, mobility_ks) -> np.ndarray:
+    """``encode`` after drawing each tile type in ``types`` (one more copy in ``hand``, one
+    tile fewer in the pool), one row per type, with the largest play after each draw given
+    in ``mobility_ks`` (version >= 2). Only the drawn type's entries, the rack totals and the
+    mobility differ between rows, so the rows are one encoding plus those changes; the
+    result equals encoding each draw on its own."""
+    h = np.asarray(hand, dtype=np.int16)
+    x = encode(rules, me, hand, table, melded, hand_sizes, pool_size - 1, version,
+               mobility_k=0 if version >= 2 else None)
+    types = np.asarray(types, dtype=np.int64)
+    X = np.repeat(x[None, :], len(types), axis=0)
+    rows = np.arange(len(types))
+    after = h[types] + 1                                   # copies on the rack after the draw
+    X[rows, types] = 1.0                                   # rack plane ">= 1"
+    X[rows, NUM_TYPES + types] = (after >= 2)              # rack plane ">= 2"
+    deck = np.full(NUM_TYPES, rules.copies, dtype=np.int16)
+    deck[-1] = rules.jokers
+    left = (deck - h - np.asarray(table, dtype=np.int16))[types] - 1   # unseen after the draw
+    X[rows, 4 * NUM_TYPES + types] = (left >= 1)           # unseen plane ">= 1"
+    X[rows, 5 * NUM_TYPES + types] = (left >= 2)           # unseen plane ">= 2"
+    n = int(h.sum()) + 1
+    value_sum = int((h.astype(np.int64) * _VALUES.astype(np.int64)).sum())
+    k = 6 * NUM_TYPES
+    X[:, k] = n / 30.0
+    X[rows, k + 1] = [float(value_sum + int(_VALUES[t])) / 150.0 for t in types]
+    if version >= 2:
+        X[:, DIM_V1:DIM_V1 + N_MOBILITY] = [mobility_of(int(m), n) for m in mobility_ks]
+    return X

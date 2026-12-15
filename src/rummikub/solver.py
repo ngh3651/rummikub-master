@@ -368,8 +368,9 @@ def mobility_draws(mandatory: Sequence[int], optional: Sequence[int], types: Seq
         raise ValueError("count vectors must have length 53")
     use_rust = (backend or DEFAULT_BACKEND) == "rust"
     if use_rust and _core is not None and hasattr(_core, "mobility_draws"):
-        res = _core.mobility_draws([int(c) for c in mandatory], [int(c) for c in optional],
-                                   [int(t) for t in types], min_points)
+        mand, opt = [int(c) for c in mandatory], [int(c) for c in optional]
+        base = _last["base"] if _last["key"] == (tuple(mand), tuple(opt), min_points) else None
+        res = _core.mobility_draws(mand, opt, [int(t) for t in types], min_points, base)
         return [0 if r is None else int(round(r)) for r in res]
     out = []
     for t in types:
@@ -378,6 +379,15 @@ def mobility_draws(mandatory: Sequence[int], optional: Sequence[int], types: Seq
         r = solve(mandatory, opt, None, min_points=min_points, with_arrangement=False, backend=backend)
         out.append(0 if r is None else r.num_used)
     return out
+
+
+# A value agent asks about one position several times in a row: its candidate plays
+# (best_plays, all weights 1 first), the mobility after each candidate (forced_mobilities)
+# and after each draw (mobility_draws). For a melded player these are all one problem, so
+# best_plays keeps what it found for the problem it last solved: the largest play (the
+# draws' lower bound) and the mobility after each play. A hit needs the very same problem,
+# so no answer changes.
+_last: dict = {"key": None, "base": None, "after": {}}
 
 
 def best_plays(mandatory: Sequence[int], optional: Sequence[int], weight_sets: Sequence[Weights],
@@ -390,9 +400,19 @@ def best_plays(mandatory: Sequence[int], optional: Sequence[int], weight_sets: S
         raise ValueError("count vectors must have length 53")
     use_rust = (backend or DEFAULT_BACKEND) == "rust"
     if use_rust and _core is not None and hasattr(_core, "best_plays"):
-        res = _core.best_plays([int(c) for c in mandatory], [int(c) for c in optional],
-                               [_prefix_weights(optional, w) for w in weight_sets], min_points)
-        return [None if r is None else list(r[1]) for r in res]
+        mand, opt = [int(c) for c in mandatory], [int(c) for c in optional]
+        # one weight per tile type (None = all 1); the core sums the copies' weights itself
+        ws = [[1.0] * NUM_TYPES if w is None else w for w in weight_sets]
+        try:
+            res, after = _core.best_plays(mand, opt, ws, min_points, mobility=min_points == 0)
+        except TypeError:  # weights given per copy: answered below, one solve per vector
+            res = None
+        if res is not None:
+            base = next(((float("-inf") if r is None else r[0]) for w, r in zip(ws, res)
+                         if all(x == 1 for x in w)), None)
+            _last.update(key=(tuple(mand), tuple(opt), min_points), base=base,
+                         after={tuple(r[1]): k for r, k in zip(res, after) if r is not None and k is not None})
+            return [None if r is None else list(r[1]) for r in res]
     out: list[Optional[list[int]]] = []
     for w in weight_sets:
         r = solve(mandatory, optional, w, min_points, with_arrangement=False, backend=backend)
@@ -411,9 +431,15 @@ def forced_mobilities(mandatory: Sequence[int], optional: Sequence[int], plays: 
         raise ValueError("count vectors must have length 53")
     use_rust = (backend or DEFAULT_BACKEND) == "rust"
     if use_rust and _core is not None and hasattr(_core, "forced_mobility"):
-        res = _core.forced_mobility([int(c) for c in mandatory], [int(c) for c in optional],
-                                    [[int(c) for c in S] for S in plays])
-        return [0 if r is None else int(r) for r in res]
+        mand, opt = [int(c) for c in mandatory], [int(c) for c in optional]
+        plays = [tuple(int(c) for c in S) for S in plays]
+        known = _last["after"] if _last["key"] == (tuple(mand), tuple(opt), 0) else {}
+        todo = [list(S) for S in plays if S not in known]
+        if todo:
+            known = dict(known)
+            for S, r in zip(todo, _core.forced_mobility(mand, opt, todo)):
+                known[tuple(S)] = 0 if r is None else int(r)
+        return [known[S] for S in plays]
     out = []
     for S in plays:
         r = solve([int(a) + int(b) for a, b in zip(mandatory, S)], [int(a) - int(b) for a, b in zip(optional, S)],

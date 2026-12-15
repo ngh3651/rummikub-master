@@ -27,7 +27,7 @@ from typing import Optional
 
 import numpy as np
 
-from ..features import draw_mobilities, encode, play_mobilities, version_of
+from ..features import draw_mobilities, encode, encode_draws, play_mobilities, version_of
 from ..game import Action, Observation
 from ..mlp import MLP
 from ..tiles import NUM_TYPES
@@ -90,11 +90,12 @@ class ValueAgent:
         return encode(obs.rules, me, hand, obs.table, obs.melded, sizes, pool, self.version, mobility_k)
 
     def _draws(self, obs: Observation, types: list[int]) -> np.ndarray:
-        """Features after drawing each of ``types``; the largest play after each draw comes
-        from one batched solve (features.draw_mobilities)."""
+        """Features after drawing each of ``types`` (features.encode_draws); the largest play
+        after each draw comes from one batched solve (features.draw_mobilities)."""
         ks = (draw_mobilities(obs.rules, obs.hand, obs.table, obs.melded[obs.player], types)
-              if self.version >= 2 else [None] * len(types))
-        return np.stack([self._after_draw(obs, t, k) for t, k in zip(types, ks)])
+              if self.version >= 2 else None)
+        return encode_draws(obs.rules, obs.player, obs.hand, obs.table, obs.melded, obs.hand_sizes,
+                            obs.pool_size, self.version, types, ks)
 
     def _value_after(self, view: Observation, S) -> float:
         x = self._after_draw(view, None) if S is None else self._after_play(view, S)

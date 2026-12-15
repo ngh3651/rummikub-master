@@ -240,10 +240,14 @@ class Trainer:
                     jobs.append((self.games + i + 1_000 * cfg.seed, seats))
                     self.games_by_n[len(seats)] = self.games_by_n.get(len(seats), 0) + 1
                 self.games_by_n["league"] = self.games_by_n.get("league", 0) + league
-                chunks = [jobs[i::workers] for i in range(workers)]
                 w = self.net.get_weights()
-                results = pool.map(_play_games, [(w, cfg.hidden, ch, cfg.epsilon, cfg.n_random, cfg.lam)
-                                                 for ch in chunks if ch])
+                # One task per game, so a worker that drew long games doesn't hold up the
+                # iteration (fixed shares of 16 games each took 11 to 17 s). Results are put
+                # back in the order of the old fixed shares (games i, i + workers, ...), so the
+                # replay buffer receives the same positions in the same order as before.
+                per_game = pool.map(_play_games, [(w, cfg.hidden, [job], cfg.epsilon, cfg.n_random, cfg.lam)
+                                                  for job in jobs], chunksize=1)
+                results = [per_game[i] for k in range(workers) for i in range(k, len(jobs), workers)]
                 n_new, turns = 0, 0
                 for x, y, t in results:
                     self._add(x, y)
