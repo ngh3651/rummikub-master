@@ -352,3 +352,71 @@ def can_meld(tiles: Sequence[int], min_points: int) -> bool:
     if sum(tiles) == 0:
         return False
     return solve(tiles, _EMPTY, min_points=min_points, with_arrangement=False) is not None
+
+
+def mobility_draws(mandatory: Sequence[int], optional: Sequence[int], types: Sequence[int],
+                   min_points: int = 0, backend: Optional[str] = None) -> list[int]:
+    """For each tile type t in ``types``: the most ``optional`` tiles that can be placed
+    (with every ``mandatory`` tile) when one more copy of t is optional, 0 if none.
+
+    This is the "what if I draw t" question of the value agents' draw expectation. The
+    Rust core answers all types from one forward pass and one shared memo (rust/src/lib.rs,
+    ``mobility_draws_core``); the reference, and the fallback for cores without it (the
+    browser), is one ``solve`` per type.
+    """
+    if len(mandatory) != NUM_TYPES or len(optional) != NUM_TYPES:
+        raise ValueError("count vectors must have length 53")
+    use_rust = (backend or DEFAULT_BACKEND) == "rust"
+    if use_rust and _core is not None and hasattr(_core, "mobility_draws"):
+        res = _core.mobility_draws([int(c) for c in mandatory], [int(c) for c in optional],
+                                   [int(t) for t in types], min_points)
+        return [0 if r is None else int(round(r)) for r in res]
+    out = []
+    for t in types:
+        opt = [int(c) for c in optional]
+        opt[t] += 1
+        r = solve(mandatory, opt, None, min_points=min_points, with_arrangement=False, backend=backend)
+        out.append(0 if r is None else r.num_used)
+    return out
+
+
+def best_plays(mandatory: Sequence[int], optional: Sequence[int], weight_sets: Sequence[Weights],
+               min_points: int = 0, backend: Optional[str] = None) -> list[Optional[list[int]]]:
+    """``solve(mandatory, optional, w, min_points).used`` for each ``w`` in ``weight_sets``
+    (None where infeasible). The Rust core lists the problem's reachable states once and
+    answers every weight vector from that list (``best_plays_core``); the reference, and the
+    fallback for cores without it (the browser), is one ``solve`` per vector."""
+    if len(mandatory) != NUM_TYPES or len(optional) != NUM_TYPES:
+        raise ValueError("count vectors must have length 53")
+    use_rust = (backend or DEFAULT_BACKEND) == "rust"
+    if use_rust and _core is not None and hasattr(_core, "best_plays"):
+        res = _core.best_plays([int(c) for c in mandatory], [int(c) for c in optional],
+                               [_prefix_weights(optional, w) for w in weight_sets], min_points)
+        return [None if r is None else list(r[1]) for r in res]
+    out: list[Optional[list[int]]] = []
+    for w in weight_sets:
+        r = solve(mandatory, optional, w, min_points, with_arrangement=False, backend=backend)
+        out.append(None if r is None else r.used)
+    return out
+
+
+def forced_mobilities(mandatory: Sequence[int], optional: Sequence[int], plays: Sequence[Sequence[int]],
+                      backend: Optional[str] = None) -> list[int]:
+    """For each play S (a sub-multiset of ``optional``): the most tiles of the rest of
+    ``optional`` that can be placed once S is on the table, i.e.
+    ``solve(mandatory + S, optional - S).num_used`` (0 if None). This is the next-turn
+    mobility after S, all S answered from one list of states in the Rust core
+    (``forced_mobility_core``)."""
+    if len(mandatory) != NUM_TYPES or len(optional) != NUM_TYPES:
+        raise ValueError("count vectors must have length 53")
+    use_rust = (backend or DEFAULT_BACKEND) == "rust"
+    if use_rust and _core is not None and hasattr(_core, "forced_mobility"):
+        res = _core.forced_mobility([int(c) for c in mandatory], [int(c) for c in optional],
+                                    [[int(c) for c in S] for S in plays])
+        return [0 if r is None else int(r) for r in res]
+    out = []
+    for S in plays:
+        r = solve([int(a) + int(b) for a, b in zip(mandatory, S)], [int(a) - int(b) for a, b in zip(optional, S)],
+                  None, with_arrangement=False, backend=backend)
+        out.append(0 if r is None else r.num_used)
+    return out

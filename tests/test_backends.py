@@ -38,6 +38,103 @@ def test_random_small_cases_identical():
         same([0] * NUM_TYPES, hand, w, 30)     # best initial meld
 
 
+def _draw_positions(n_games, seed):
+    """(mandatory, rack, min_points) from real games: melded and not, racks small to large."""
+    from rummikub.agents import make_agent
+
+    rng = random.Random(seed)
+    out = []
+    for k in range(n_games):
+        g = GameState.new(Rules(num_players=rng.choice([2, 4])), seed=seed * 1000 + k)
+        bots = [make_agent(rng.choice(["casual-plus", "hoarder", "hoarder99", "greedy-tiles"]))
+                for _ in range(g.rules.num_players)]
+        while not g.done and g.turn < 160:
+            if rng.random() < 0.25:
+                p = g.current
+                melded = g.melded[p]
+                out.append((list(g.table) if melded else [0] * NUM_TYPES, list(g.hands[p]),
+                            0 if melded else g.rules.initial_meld))
+            g.step(bots[g.current].act(g.observation()))
+    return out
+
+
+def _one_solve_per_type(mandatory, rack, types, min_points, backend):
+    out = []
+    for t in types:
+        opt = list(rack)
+        opt[t] += 1
+        r = solver.solve(mandatory, opt, None, min_points, with_arrangement=False, backend=backend)
+        out.append(0 if r is None else r.num_used)
+    return out
+
+
+def test_batched_draw_mobility_matches_one_solve_per_type():
+    """Rust's one-pass mobility for every draw (mobility_draws_core) against one Rust solve
+    per drawn type, on positions from games of patient and greedy bots."""
+    positions = _draw_positions(14, seed=5)
+    assert len(positions) > 120
+    for mand, rack, mp in positions:
+        types = [t for t in range(NUM_TYPES) if mand[t] + rack[t] < 2]
+        assert solver.mobility_draws(mand, rack, types, mp, backend="rust") == \
+            _one_solve_per_type(mand, rack, types, mp, "rust")
+
+
+def test_batched_draw_mobility_matches_python_reference():
+    rng = random.Random(12)
+    for mand, rack, mp in _draw_positions(4, seed=6):
+        if sum(rack) > 9 or rng.random() < 0.5:  # the Python solver is slow on big racks
+            continue
+        types = [t for t in range(NUM_TYPES) if mand[t] + rack[t] < 2]
+        assert solver.mobility_draws(mand, rack, types, mp, backend="rust") == \
+            solver.mobility_draws(mand, rack, types, mp, backend="python")
+
+
+def _weight_sets(rng, rack, n=12):
+    present = [t for t in range(NUM_TYPES) if rack[t]]
+    out = [[1.0] * NUM_TYPES]
+    for _ in range(n):
+        keep = rng.uniform(0.1, 0.8)
+        w = [1.0 + 0.01 * rng.random() for _ in range(NUM_TYPES)]
+        for t in present:
+            if rng.random() < keep:
+                w[t] = -1.0
+        out.append(w)
+    return out
+
+
+def test_best_plays_and_forced_mobility_match_one_solve_each():
+    """One list of reachable states answering many weight vectors (best_plays_core) and the
+    mobility after many plays (forced_mobility_core) against one Rust solve per query, with
+    the states listed and with the fallback that solves each query (max_nodes=1)."""
+    rng = random.Random(7)
+    positions = _draw_positions(8, seed=8)
+    assert len(positions) > 80
+    for i, (mand, rack, mp) in enumerate(positions):
+        ws = _weight_sets(rng, rack)
+        want = [solver.solve(mand, rack, w, mp, with_arrangement=False, backend="rust") for w in ws]
+        want = [None if r is None else r.used for r in want]
+        assert solver.best_plays(mand, rack, ws, mp, backend="rust") == want
+        if i % 4 == 0:  # the fallback when the list of states grows too big
+            wpres = [solver._prefix_weights(rack, w) for w in ws]
+            fallback = solver._core.best_plays(mand, rack, wpres, mp, max_nodes=1)
+            assert [None if r is None else list(r[1]) for r in fallback] == want
+        # the mobility after each of these plays, as an after-state's features need it
+        table = mand if mp == 0 else [0] * NUM_TYPES
+        plays = [u for u in want if u is not None and sum(u)] + [[0] * NUM_TYPES]
+        expect = []
+        for S in plays:
+            r = solver.solve([a + b for a, b in zip(table, S)], [a - b for a, b in zip(rack, S)], None,
+                             with_arrangement=False, backend="rust")
+            expect.append(0 if r is None else r.num_used)
+        assert solver.forced_mobilities(table, rack, plays, backend="rust") == expect
+        if i % 4 == 0:
+            fallback = solver._core.forced_mobility(table, rack, plays, max_nodes=1)
+            assert [0 if r is None else r for r in fallback] == expect
+        if i % 4 == 1 and sum(rack) <= 9:  # the Python reference is slow on big racks
+            assert solver.forced_mobilities(table, rack, plays[:3], backend="python") == expect[:3]
+            assert solver.best_plays(mand, rack, ws[:3], mp, backend="python") == want[:3]
+
+
 def test_states_from_real_games_identical():
     agents = [GreedyAgent("tiles"), RandomAgent(seed=3), GreedyAgent("points"), RandomAgent(seed=4)]
     rng = random.Random(11)

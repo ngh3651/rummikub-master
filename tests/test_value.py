@@ -1,5 +1,7 @@
 """Tests for the M3 learning pieces: features, the NumPy MLP, TD targets and the value agent."""
 
+import random
+
 import numpy as np
 import pytest
 
@@ -96,9 +98,51 @@ def test_lambda_returns():
     assert mc.tolist() == [1.0, 0.0, 1.0, 0.0, 1.0]
 
 
-def test_candidate_plays_are_legal():
-    import random
+def test_mobility_draws_known_cases():
+    """Largest play after drawing each tile, melded and not, jokers included."""
+    J = parse_tiles("J")[0]
 
+    def draws(hand, table, names, min_points=0):
+        types = [parse_tiles(s)[0] for s in names]
+        return solver.mobility_draws(table, C(hand), types, min_points)
+
+    # Melded: R4 extends the table's run, a joker can too, B8 and R5 fit nowhere.
+    assert draws("B9", C("R1 R2 R3"), ["R4", "B8", "R5", "J"]) == [1, 0, 0, 1]
+    # Not melded: R10 R11 is only 21 points; a third tile of the run makes 30 or more.
+    assert draws("R10 R11 B1", EMPTY, ["R12", "R9", "R13", "J", "B1"], 30) == [3, 3, 0, 3, 0]
+    # The same type twice, and no types at all.
+    assert draws("R10 R11", EMPTY, ["R12", "R12"], 30) == [3, 3]
+    assert draws("R10 R11", EMPTY, [], 30) == []
+    assert J == NUM_TYPES - 1
+
+
+def test_batched_draw_features_match_one_solve_per_draw():
+    """The features after every draw and after every candidate play, from the batched
+    solves, equal those computed one solve at a time, so batching changes no value and
+    no move."""
+    from rummikub.agents import make_agent
+
+    agent = ValueAgent(MLP(DIM_V2, (8,), seed=1), n_random=4, seed=0)
+    max_turns = 10_000 if solver.DEFAULT_BACKEND == "rust" else 6
+    checked = 0
+    for n, seed, bot in ((2, 21, "hoarder"), (4, 22, "greedy-tiles")):
+        g = GameState.new(Rules(num_players=n), seed=seed)
+        bot = make_agent(bot)
+        while not g.done and g.turn < max_turns:
+            obs = g.observation(g.current)
+            types = [t for t in range(NUM_TYPES) if obs.unseen[t] > 0]
+            batched = agent._draws(obs, types)
+            one_by_one = np.stack([agent._after_draw(obs, t) for t in types])
+            assert np.array_equal(batched, one_by_one)
+            plays = candidate_plays(obs, random.Random(checked), 4)
+            if plays:
+                assert np.array_equal(agent._plays(obs, plays), np.stack([agent._after_play(obs, S) for S in plays]))
+            checked += 1
+            g.step(bot.act(obs))
+    assert checked >= 12
+
+
+def test_candidate_plays_are_legal():
     g = GameState.new(Rules(num_players=2), seed=4)
     obs = g.observation(g.current)
     for S in candidate_plays(obs, random.Random(0), 8):

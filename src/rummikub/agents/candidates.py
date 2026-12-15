@@ -33,12 +33,12 @@ def candidate_plays(obs: Observation, rng: random.Random, n_random: int,
             if rng.random() < keep_p:
                 w[t] = -1.0
         weight_sets.append(w)
+    if obs.melded[me]:
+        useds = solver.best_plays(obs.table, hand, weight_sets)
+    else:
+        useds = solver.best_plays(_EMPTY, hand, weight_sets, min_points=obs.rules.initial_meld)
     seen: dict[tuple, list[int]] = {}
-    for w in weight_sets:
-        if not obs.melded[me]:
-            res = solver.solve(_EMPTY, hand, w, min_points=obs.rules.initial_meld, with_arrangement=False)
-        else:
-            res = solver.solve(obs.table, hand, w, with_arrangement=False)
-        if res is not None and res.num_used:
-            seen.setdefault(tuple(res.used), res.used)
+    for used in useds:
+        if used is not None and sum(used):
+            seen.setdefault(tuple(used), used)
     return list(seen.values())

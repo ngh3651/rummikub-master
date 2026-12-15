@@ -27,7 +27,7 @@ from typing import Optional
 
 import numpy as np
 
-from ..features import encode, version_of
+from ..features import draw_mobilities, encode, play_mobilities, version_of
 from ..game import Action, Observation
 from ..mlp import MLP
 from ..tiles import NUM_TYPES
@@ -62,7 +62,7 @@ class ValueAgent:
         self.endgame = endgame
 
     # -- after-state features ---------------------------------------------------
-    def _after_play(self, obs: Observation, S) -> np.ndarray:
+    def _after_play(self, obs: Observation, S, mobility_k: Optional[int] = None) -> np.ndarray:
         me = obs.player
         hand = [h - s for h, s in zip(obs.hand, S)]
         table = [a + s for a, s in zip(obs.table, S)]
@@ -70,9 +70,15 @@ class ValueAgent:
         melded[me] = True
         sizes = list(obs.hand_sizes)
         sizes[me] = sum(hand)
-        return encode(obs.rules, me, hand, table, melded, sizes, obs.pool_size, self.version)
+        return encode(obs.rules, me, hand, table, melded, sizes, obs.pool_size, self.version, mobility_k)
 
-    def _after_draw(self, obs: Observation, tile: Optional[int]) -> np.ndarray:
+    def _plays(self, obs: Observation, plays: list[list[int]]) -> np.ndarray:
+        """Features after each play; the largest next play after each comes from one call
+        (features.play_mobilities)."""
+        ks = (play_mobilities(obs.hand, obs.table, plays) if self.version >= 2 else [None] * len(plays))
+        return np.stack([self._after_play(obs, S, k) for S, k in zip(plays, ks)])
+
+    def _after_draw(self, obs: Observation, tile: Optional[int], mobility_k: Optional[int] = None) -> np.ndarray:
         me = obs.player
         hand = list(obs.hand)
         sizes = list(obs.hand_sizes)
@@ -81,7 +87,14 @@ class ValueAgent:
             hand[tile] += 1
             sizes[me] += 1
             pool -= 1
-        return encode(obs.rules, me, hand, obs.table, obs.melded, sizes, pool, self.version)
+        return encode(obs.rules, me, hand, obs.table, obs.melded, sizes, pool, self.version, mobility_k)
+
+    def _draws(self, obs: Observation, types: list[int]) -> np.ndarray:
+        """Features after drawing each of ``types``; the largest play after each draw comes
+        from one batched solve (features.draw_mobilities)."""
+        ks = (draw_mobilities(obs.rules, obs.hand, obs.table, obs.melded[obs.player], types)
+              if self.version >= 2 else [None] * len(types))
+        return np.stack([self._after_draw(obs, t, k) for t, k in zip(types, ks)])
 
     def _value_after(self, view: Observation, S) -> float:
         x = self._after_draw(view, None) if S is None else self._after_play(view, S)
@@ -94,10 +107,8 @@ class ValueAgent:
         types = [t for t in range(NUM_TYPES) if unseen[t] > 0]
         if self.draw_samples and self.draw_samples < len(types):
             drawn = (rng or self.rng).choices(types, weights=[unseen[t] for t in types], k=self.draw_samples)
-            X = np.stack([self._after_draw(obs, t) for t in drawn])
-            return float(self.net.predict(X).mean())
-        X = np.stack([self._after_draw(obs, t) for t in types])
-        p = self.net.predict(X)
+            return float(self.net.predict(self._draws(obs, drawn)).mean())
+        p = self.net.predict(self._draws(obs, types))
         w = np.array([unseen[t] for t in types], dtype=np.float64)
         return float((p * w).sum() / w.sum())
 
@@ -109,8 +120,7 @@ class ValueAgent:
         out = [Option(self.draw_value(obs, rng), None)]
         if plays:
             n = sum(obs.hand)
-            X = np.stack([self._after_play(obs, S) for S in plays])
-            for v, S in zip(self.net.predict(X), plays):
+            for v, S in zip(self.net.predict(self._plays(obs, plays)), plays):
                 wins = self.take_wins and sum(S) == n
                 out.append(Option(1.0 if wins else float(v), S, wins=wins))
         out.sort(key=lambda o: (-o.score, not o.wins))  # a win first, even against a saturated 1.0

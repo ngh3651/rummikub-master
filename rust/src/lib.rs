@@ -292,30 +292,7 @@ pub fn solve_core(
     wpre: Vec<Vec<f64>>,
     min_points: u32,
 ) -> Option<(f64, u32, Vec<Step>)> {
-    let mut mand = [0u32; NUM_TYPES];
-    let mut opt = [0u32; NUM_TYPES];
-    mand.copy_from_slice(mandatory);
-    opt.copy_from_slice(optional);
-    let mut cap = [[0u32; MAX_VALUE + 3]; NUM_COLORS];
-    for c in 0..NUM_COLORS {
-        for v in 1..=MAX_VALUE {
-            let t = c * MAX_VALUE + v - 1;
-            cap[c][v] = mand[t] + opt[t];
-        }
-    }
-    let ub = upper_bounds(&wpre);
-    let mut solver = Solver {
-        jm: mand[JOKER],
-        jt: mand[JOKER] + opt[JOKER],
-        mand,
-        opt,
-        wpre,
-        min_points,
-        use_pts: min_points > 0,
-        ub,
-        cap,
-        memo: FxHashMap::default(),
-    };
+    let mut solver = Solver::new(mandatory, optional, wpre, min_points, 0);
     let start = Key { v: 1, c: 0, state: 0, jused: 0, pts: 0, r_tot: 0, maxg: 0 };
     let best = solver.f(start);
     if best == NEG {
@@ -340,9 +317,463 @@ pub fn solve_core(
     Some((best, key.jused, steps))
 }
 
+// ---------------------------------------------------------------------------
+// Every draw at once: the exact mobility of hand + one tile, for many tile types
+// ---------------------------------------------------------------------------
+//
+// The value agent's draw expectation needs, for every tile type t that could be drawn,
+// the largest number of rack tiles that could then be placed. Solving each of those ~50
+// problems from scratch was ~70% of a decision. They differ from the base problem
+// (the rack as it is) in one optional copy only, which the DP meets at one layer (v*, c*).
+// The run look-ahead caps also read that count, but the caps only prune states that can
+// never be completed, so relaxing every cap by one tile changes no value. With relaxed
+// caps everything before (v*, c*) is shared by all problems and everything after it is
+// the base problem's own memo, so
+//     best(t) = max over keys K entering (v*, c*) of  G(K) + f_t(K),
+// where G is the best prefix weight (one forward pass over all reachable keys) and f_t
+// evaluates layer (v*, c*) with the extra copy, then continues in the shared memo.
+// A drawn joker changes every layer (jokers left), so it gets a solve of its own.
+
+fn layer_index(v: u32, c: u32) -> usize {
+    (v as usize - 1) * (NUM_COLORS + 1) + c as usize
+}
+
+fn unit_prefix(optional: &[u32]) -> Vec<Vec<f64>> {
+    optional.iter().map(|&n| (0..=n).map(|k| k as f64).collect()).collect()
+}
+
+impl Solver {
+    fn new(mandatory: &[u32], optional: &[u32], wpre: Vec<Vec<f64>>, min_points: u32, cap_extra: u32) -> Solver {
+        let mut mand = [0u32; NUM_TYPES];
+        let mut opt = [0u32; NUM_TYPES];
+        mand.copy_from_slice(mandatory);
+        opt.copy_from_slice(optional);
+        let mut cap = [[0u32; MAX_VALUE + 3]; NUM_COLORS];
+        for c in 0..NUM_COLORS {
+            for v in 1..=MAX_VALUE {
+                let t = c * MAX_VALUE + v - 1;
+                cap[c][v] = mand[t] + opt[t] + cap_extra;
+            }
+        }
+        let ub = upper_bounds(&wpre);
+        Solver {
+            jm: mand[JOKER],
+            jt: mand[JOKER] + opt[JOKER],
+            mand,
+            opt,
+            wpre,
+            min_points,
+            use_pts: min_points > 0,
+            ub,
+            cap,
+            memo: FxHashMap::default(),
+        }
+    }
+
+    /// All transitions leaving `key` (no bound pruning), in the order `f` tries them, as
+    /// (weight gained, optional copies placed, next key). With `extra = Some((t, w))`
+    /// the layer of type t has one more optional copy, with prefix weights `w`, and only the
+    /// transitions that place that extra copy are listed: every other one is a move of the
+    /// base problem, which cannot beat the base optimum.
+    fn transitions(&self, key: Key, extra: Option<(usize, &[f64])>, out: &mut Vec<(f64, u32, Key)>) {
+        out.clear();
+        let jrem = self.jt - key.jused;
+        let v = key.v;
+        if key.c as usize == NUM_COLORS {
+            for jg in 0..=jrem {
+                if groups_feasible(key.r_tot, key.maxg, jg) < 0 {
+                    continue;
+                }
+                let npts = if self.use_pts { self.min_points.min(key.pts + v * jg) } else { 0 };
+                out.push((0.0, 0, Key { v: v + 1, c: 0, state: key.state, jused: key.jused + jg, pts: npts, r_tot: 0, maxg: 0 }));
+            }
+            return;
+        }
+        let c = key.c as usize;
+        let t = c * MAX_VALUE + (v as usize - 1);
+        let m = self.mand[t];
+        let (o, wt, u_min): (u32, &[f64], u32) = match extra {
+            Some((tx, w)) if tx == t => (self.opt[t] + 1, w, m + self.opt[t] + 1),
+            _ => (self.opt[t], &self.wpre[t][..], m),
+        };
+        let n1 = get_n(key.state, c, 0) as i32;
+        let n2 = get_n(key.state, c, 1) as i32;
+        let n3 = get_n(key.state, c, 2) as i32;
+        let forced = n1 + n2;
+        let cap1 = self.cap[c][v as usize + 1] as i32;
+        let cap2 = self.cap[c][v as usize + 2] as i32;
+        let jrem_i = jrem as i32;
+        for u in u_min..=m + o {
+            let u_i = u as i32;
+            if forced > u_i + jrem_i {
+                continue;
+            }
+            let wgain = wt[(u - m) as usize];
+            for e3 in 0..=n3 {
+                let base = forced + e3;
+                let smax = if v as usize >= MAX_VALUE - 1 { 0 } else { u_i + jrem_i - base };
+                let mut s = 0;
+                while s <= smax {
+                    let cons = base + s;
+                    let nstate = set_color(key.state, c, s as u32, n1 as u32, (n2 + e3) as u32);
+                    let mut r = 0.max(cons - jrem_i);
+                    while r <= u_i.min(cons) {
+                        let j = cons - r;
+                        let jleft = jrem_i - j;
+                        if !(s + n1 > cap1 + jleft || s > cap2 + jleft) {
+                            let g = u_i - r;
+                            let npts = if self.use_pts { self.min_points.min(key.pts + v * (u + j as u32)) } else { 0 };
+                            out.push((wgain, u - m, Key {
+                                v,
+                                c: key.c + 1,
+                                state: nstate,
+                                jused: key.jused + j as u32,
+                                pts: npts,
+                                r_tot: key.r_tot + g as u32,
+                                maxg: key.maxg.max(g as u32),
+                            }));
+                        }
+                        r += 1;
+                    }
+                    s += 1;
+                }
+            }
+        }
+    }
+}
+
+/// For each type in `types`: the best weight with one more optional copy of it, all
+/// weights 1 (= the number of optional tiles placed), or None if nothing is feasible.
+pub fn mobility_draws_core(mandatory: &[u32], optional: &[u32], types: &[usize], min_points: u32) -> Vec<Option<f64>> {
+    let mut solver = Solver::new(mandatory, optional, unit_prefix(optional), min_points, 1);
+    let start = Key { v: 1, c: 0, state: 0, jused: 0, pts: 0, r_tot: 0, maxg: 0 };
+    // forward pass: best prefix weight of every reachable key, layer by layer
+    let n_layers = MAX_VALUE * (NUM_COLORS + 1);
+    let mut g: Vec<FxHashMap<u64, f64>> = (0..n_layers).map(|_| FxHashMap::default()).collect();
+    let mut wanted = [false; MAX_VALUE * (NUM_COLORS + 1)];
+    for &t in types {
+        if t != JOKER {
+            wanted[layer_index((t % MAX_VALUE + 1) as u32, (t / MAX_VALUE) as u32)] = true;
+        }
+    }
+    let last = (0..n_layers).filter(|&li| wanted[li]).max();
+    // An extra optional tile never lowers the optimum, so the base optimum is a lower bound
+    // for every draw. A key whose prefix plus the bound of what is still obtainable (one
+    // more for the extra copy) cannot beat it is not expanded, nor used below.
+    let base = solver.f(start);
+    g[0].insert(start.pack(), 0.0);
+    let mut buf: Vec<(f64, u32, Key)> = Vec::new();
+    if let Some(last) = last {
+        for li in 0..last {
+            let cur: Vec<(u64, f64)> = g[li].iter().map(|(&k, &x)| (k, x)).collect();
+            for (pk, gv) in cur {
+                let key = Key::unpack(pk);
+                if gv + solver.ub[key.v as usize][key.c as usize] + 1.0 <= base {
+                    continue;
+                }
+                solver.transitions(key, None, &mut buf);
+                for &(gain, _, nk) in &buf {
+                    let e = g[layer_index(nk.v, nk.c)].entry(nk.pack()).or_insert(NEG);
+                    if gv + gain > *e {
+                        *e = gv + gain;
+                    }
+                }
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(types.len());
+    for &t in types {
+        if t == JOKER {
+            let mut opt2 = [0u32; NUM_TYPES];
+            opt2.copy_from_slice(optional);
+            opt2[JOKER] += 1;
+            out.push(solve_core(mandatory, &opt2, unit_prefix(&opt2), min_points).map(|r| r.0));
+            continue;
+        }
+        let c = t / MAX_VALUE;
+        let v = t % MAX_VALUE + 1;
+        let li = layer_index(v as u32, c as u32);
+        let mut keys: Vec<(u64, f64)> = g[li].iter().map(|(&k, &x)| (k, x)).collect();
+        // best prefix first, so the bound below stops early; ties in a fixed order
+        keys.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap().then(a.0.cmp(&b.0)));
+        let mut wt = solver.wpre[t].clone();
+        wt.push(wt[wt.len() - 1] + 1.0);
+        let ub_t = solver.ub[v][c] + 1.0;
+        let mut best = base;
+        for (pk, gv) in keys {
+            if gv + ub_t <= best {
+                break;
+            }
+            solver.transitions(Key::unpack(pk), Some((t, &wt)), &mut buf);
+            let mut loc = NEG;
+            for &(gain, _, nk) in &buf {
+                let val = gain + solver.f(nk);
+                if val > loc {
+                    loc = val;
+                    if loc >= ub_t {
+                        break;
+                    }
+                }
+            }
+            if loc > NEG && gv + loc > best {
+                best = gv + loc;
+            }
+        }
+        out.push(if best == NEG { None } else { Some(best) });
+    }
+    out
+}
+
+/// Python: [best weight or None] for each type in `types` (see `mobility_draws_core`).
+#[cfg(feature = "python")]
+#[pyfunction]
+#[pyo3(signature = (mandatory, optional, types, min_points=0))]
+fn mobility_draws(mandatory: Vec<u32>, optional: Vec<u32>, types: Vec<usize>, min_points: u32) -> PyResult<Vec<Option<f64>>> {
+    if mandatory.len() != NUM_TYPES || optional.len() != NUM_TYPES {
+        return Err(pyo3::exceptions::PyValueError::new_err("vectors must have length 53"));
+    }
+    if min_points > 127 {
+        return Err(pyo3::exceptions::PyValueError::new_err("min_points must be <= 127"));
+    }
+    if types.iter().any(|&t| t >= NUM_TYPES || mandatory[t] + optional[t] >= 7) {
+        return Err(pyo3::exceptions::PyValueError::new_err("bad tile type or too many copies"));
+    }
+    Ok(mobility_draws_core(&mandatory, &optional, &types, min_points))
+}
+
+// ---------------------------------------------------------------------------
+// One problem, many weight vectors: the graph of reachable keys
+// ---------------------------------------------------------------------------
+//
+// A value agent asks one (mandatory, optional) problem under many weight vectors: about
+// a dozen candidate plays from random weights, then the next-turn mobility after each
+// candidate S, which is the most tiles placeable with S forced (weight k for k >= S[t]
+// copies of type t, -inf below). Keys and transitions do not depend on the weights, so
+// the keys reachable from the start are listed once, layer by layer, and each weight
+// vector is one backward pass over arrays. Transitions keep `f`'s order and a pass keeps
+// the first strictly better one, as `f` does, so every answer equals `solve_core`'s.
+// The graph lacks `f`'s bound pruning; when it outgrows `max_nodes` the queries fall back
+// to one `solve_core` each.
+
+const NO_TYPE: u8 = u8::MAX;
+const INNER: i8 = -2;
+const DEAD_END: i8 = -1;
+
+struct Graph {
+    edge_start: Vec<u32>,
+    /// (next node, tile type or NO_TYPE for a group stage, optional copies placed)
+    edges: Vec<(u32, u8, u8)>,
+    /// INNER, DEAD_END, or for a complete arrangement the rack jokers it places
+    term: Vec<i8>,
+}
+
+impl Graph {
+    fn build(mandatory: &[u32], optional: &[u32], min_points: u32, max_nodes: usize) -> Option<Graph> {
+        let solver = Solver::new(mandatory, optional, unit_prefix(optional), min_points, 0);
+        let start = Key { v: 1, c: 0, state: 0, jused: 0, pts: 0, r_tot: 0, maxg: 0 };
+        // every transition goes to the next layer, so discovery order is layer order
+        let mut keys: Vec<u64> = vec![start.pack()];
+        let mut index: FxHashMap<u64, u32> = FxHashMap::default();
+        index.insert(start.pack(), 0);
+        let mut edge_start: Vec<u32> = Vec::new();
+        let mut edges: Vec<(u32, u8, u8)> = Vec::new();
+        let mut term: Vec<i8> = Vec::new();
+        let mut buf: Vec<(f64, u32, Key)> = Vec::new();
+        let mut i = 0;
+        while i < keys.len() {
+            let key = Key::unpack(keys[i]);
+            edge_start.push(edges.len() as u32);
+            if key.v as usize > MAX_VALUE {
+                term.push(solver.complete(key));
+            } else {
+                term.push(INNER);
+                let t = if key.c as usize == NUM_COLORS { NO_TYPE } else { (key.c as usize * MAX_VALUE + key.v as usize - 1) as u8 };
+                solver.transitions(key, None, &mut buf);
+                for &(_, du, nk) in &buf {
+                    let p = nk.pack();
+                    let next = match index.get(&p) {
+                        Some(&id) => id,
+                        None => {
+                            let id = keys.len() as u32;
+                            keys.push(p);
+                            index.insert(p, id);
+                            id
+                        }
+                    };
+                    edges.push((next, t, du as u8));
+                }
+                if keys.len() > max_nodes {
+                    return None;
+                }
+            }
+            i += 1;
+        }
+        edge_start.push(edges.len() as u32);
+        Some(Graph { edge_start, edges, term })
+    }
+
+    /// Best weight from every node (`val`) and the transition that gets it (`arg`).
+    fn pass(&self, wpre: &[Vec<f64>], val: &mut Vec<f64>, arg: &mut Vec<u32>) {
+        let n = self.term.len();
+        val.clear();
+        val.resize(n, NEG);
+        arg.clear();
+        arg.resize(n, u32::MAX);
+        for i in (0..n).rev() {
+            let tj = self.term[i];
+            if tj != INNER {
+                if tj != DEAD_END {
+                    val[i] = wpre[JOKER][tj as usize];
+                }
+                continue;
+            }
+            let mut best = NEG;
+            let mut a = u32::MAX;
+            for e in self.edge_start[i]..self.edge_start[i + 1] {
+                let (next, t, du) = self.edges[e as usize];
+                let x = if t == NO_TYPE { val[next as usize] } else { wpre[t as usize][du as usize] + val[next as usize] };
+                if x > best {
+                    best = x;
+                    a = e;
+                }
+            }
+            val[i] = best;
+            arg[i] = a;
+        }
+    }
+
+    /// Optional copies of each type on the best path of the last `pass`.
+    fn used(&self, arg: &[u32]) -> Vec<u32> {
+        let mut used = vec![0u32; NUM_TYPES];
+        let mut i = 0usize;
+        while self.term[i] == INNER {
+            let (next, t, du) = self.edges[arg[i] as usize];
+            if t != NO_TYPE {
+                used[t as usize] = du as u32;
+            }
+            i = next as usize;
+        }
+        used[JOKER] = self.term[i] as u32;
+        used
+    }
+}
+
+impl Solver {
+    /// For a key past the last value: DEAD_END, or the rack jokers placed (as `f`).
+    fn complete(&self, key: Key) -> i8 {
+        for cc in 0..NUM_COLORS {
+            if get_n(key.state, cc, 0) != 0 || get_n(key.state, cc, 1) != 0 {
+                return DEAD_END;
+            }
+        }
+        if key.pts < self.min_points || key.jused < self.jm {
+            return DEAD_END;
+        }
+        (key.jused - self.jm) as i8
+    }
+}
+
+fn used_of_steps(mandatory: &[u32], jused: u32, steps: &[Step]) -> Vec<u32> {
+    let mut used = vec![0u32; NUM_TYPES];
+    for &(v, c, kind, u, ..) in steps {
+        if kind == 0 {
+            let t = c as usize * MAX_VALUE + v as usize - 1;
+            used[t] = u as u32 - mandatory[t];
+        }
+    }
+    used[JOKER] = jused - mandatory[JOKER];
+    used
+}
+
+/// For each weight vector (prefix sums per type, as in `solve_core`): None if infeasible,
+/// else (best weight, optional copies of each type placed), the same as `solve_core`.
+pub fn best_plays_core(mandatory: &[u32], optional: &[u32], wpres: &[Vec<Vec<f64>>], min_points: u32,
+                       max_nodes: usize) -> Vec<Option<(f64, Vec<u32>)>> {
+    match Graph::build(mandatory, optional, min_points, max_nodes) {
+        Some(g) => {
+            let (mut val, mut arg) = (Vec::new(), Vec::new());
+            wpres.iter().map(|w| {
+                g.pass(w, &mut val, &mut arg);
+                if val[0] == NEG { None } else { Some((val[0], g.used(&arg))) }
+            }).collect()
+        }
+        None => wpres.iter().map(|w| {
+            solve_core(mandatory, optional, w.clone(), min_points)
+                .map(|(best, jused, steps)| (best, used_of_steps(mandatory, jused, &steps)))
+        }).collect(),
+    }
+}
+
+/// For each play S (S[t] <= optional[t]): None if mandatory + S cannot be arranged, else
+/// the most tiles of optional - S that can then be placed as well, which is
+/// `solve_core(mandatory + S, optional - S)` with unit weights: the mobility after S.
+pub fn forced_mobility_core(mandatory: &[u32], optional: &[u32], plays: &[Vec<u32>], max_nodes: usize) -> Vec<Option<u32>> {
+    match Graph::build(mandatory, optional, 0, max_nodes) {
+        Some(g) => {
+            let (mut val, mut arg) = (Vec::new(), Vec::new());
+            plays.iter().map(|s| {
+                let w: Vec<Vec<f64>> = (0..NUM_TYPES)
+                    .map(|t| (0..=optional[t]).map(|k| if k >= s[t] { k as f64 } else { NEG }).collect())
+                    .collect();
+                g.pass(&w, &mut val, &mut arg);
+                if val[0] == NEG { None } else { Some(val[0] as u32 - s.iter().sum::<u32>()) }
+            }).collect()
+        }
+        None => plays.iter().map(|s| {
+            let m2: Vec<u32> = mandatory.iter().zip(s).map(|(a, b)| a + b).collect();
+            let o2: Vec<u32> = optional.iter().zip(s).map(|(a, b)| a - b).collect();
+            solve_core(&m2, &o2, unit_prefix(&o2), 0).map(|r| r.0 as u32)
+        }).collect(),
+    }
+}
+
+#[cfg(feature = "python")]
+fn check_vectors(mandatory: &[u32], optional: &[u32], min_points: u32) -> PyResult<()> {
+    if mandatory.len() != NUM_TYPES || optional.len() != NUM_TYPES {
+        return Err(pyo3::exceptions::PyValueError::new_err("vectors must have length 53"));
+    }
+    if min_points > 127 {
+        return Err(pyo3::exceptions::PyValueError::new_err("min_points must be <= 127"));
+    }
+    if mandatory.iter().zip(optional).any(|(a, b)| a + b >= 7) {
+        return Err(pyo3::exceptions::PyValueError::new_err("too many copies of a tile type"));
+    }
+    Ok(())
+}
+
+/// Python: [None or (best weight, used)] for each weight vector (see `best_plays_core`).
+#[cfg(feature = "python")]
+#[pyfunction]
+#[pyo3(signature = (mandatory, optional, wpres, min_points=0, max_nodes=1_000_000))]
+fn best_plays(mandatory: Vec<u32>, optional: Vec<u32>, wpres: Vec<Vec<Vec<f64>>>, min_points: u32,
+              max_nodes: usize) -> PyResult<Vec<Option<(f64, Vec<u32>)>>> {
+    check_vectors(&mandatory, &optional, min_points)?;
+    for w in &wpres {
+        if w.len() != NUM_TYPES || w.iter().zip(&optional).any(|(p, &o)| p.len() != o as usize + 1) {
+            return Err(pyo3::exceptions::PyValueError::new_err("each wpre[t] must have optional[t] + 1 entries"));
+        }
+    }
+    Ok(best_plays_core(&mandatory, &optional, &wpres, min_points, max_nodes))
+}
+
+/// Python: [None or mobility] for each play (see `forced_mobility_core`).
+#[cfg(feature = "python")]
+#[pyfunction]
+#[pyo3(signature = (mandatory, optional, plays, max_nodes=1_000_000))]
+fn forced_mobility(mandatory: Vec<u32>, optional: Vec<u32>, plays: Vec<Vec<u32>>, max_nodes: usize) -> PyResult<Vec<Option<u32>>> {
+    check_vectors(&mandatory, &optional, 0)?;
+    if plays.iter().any(|s| s.len() != NUM_TYPES || s.iter().zip(&optional).any(|(a, b)| a > b)) {
+        return Err(pyo3::exceptions::PyValueError::new_err("a play must be a count vector within optional"));
+    }
+    Ok(forced_mobility_core(&mandatory, &optional, &plays, max_nodes))
+}
+
 #[cfg(feature = "python")]
 #[pymodule]
 fn rummikub_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(solve_steps, m)?)?;
+    m.add_function(wrap_pyfunction!(mobility_draws, m)?)?;
+    m.add_function(wrap_pyfunction!(best_plays, m)?)?;
+    m.add_function(wrap_pyfunction!(forced_mobility, m)?)?;
     Ok(())
 }
