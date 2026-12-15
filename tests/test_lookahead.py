@@ -233,3 +233,49 @@ def test_pruned_threat_check_picks_the_same_move():
         full, pruned = a.analyse(obs), a.analyse(obs, prune=True)
         assert full[0].play == pruned[0].play and full[0].score == pruned[0].score
         g.step(bot.act(obs))
+
+
+def _positions(n, games, seed):
+    """Observations from greedy games (unmelded and melded opponents, big tables)."""
+    from rummikub.agents import GreedyAgent
+
+    out = []
+    for g in range(games):
+        state = GameState.new(Rules(num_players=n), seed=seed + g)
+        agents = [GreedyAgent() for _ in range(n)]
+        while not state.done and state.turn < 120:
+            obs = state.observation()
+            out.append(obs)
+            state.step(agents[state.current].act(obs))
+    return out
+
+
+class _PlainPython(random.Random):
+    """Not exactly random.Random, so deal_worlds takes its pure-Python path."""
+
+
+@pytest.mark.skipif(not hasattr(solver._core, "deal_worlds"), reason="needs the Rust deal")
+@pytest.mark.parametrize("n", [2, 3, 4])
+def test_rust_deal_matches_the_python_deal_and_leaves_the_same_generator(n):
+    for i, obs in enumerate(_positions(n, 2, 300 + n)[::3]):
+        a, b = random.Random(i), _PlainPython(i)
+        a.random(), b.random()            # start somewhere inside the state block
+        wa, wb = deal_worlds(obs, a, 24), deal_worlds(obs, b, 24)
+        assert [(w.hands, w.melded, w.out_without_table) for w in wa] == \
+               [(w.hands, w.melded, w.out_without_table) for w in wb]
+        assert a.getstate() == b.getstate()
+        assert a.random() == b.random()
+
+
+@pytest.mark.skipif(not hasattr(solver._core, "can_arrange"), reason="needs the Rust check")
+def test_rust_can_arrange_matches_the_solver_on_tables_with_racks():
+    rng = random.Random(5)
+    checked = 0
+    for obs in _positions(4, 3, 400)[::2]:
+        for w in deal_worlds(obs, rng, 6):
+            for h in w.hands:
+                tiles = [a + b for a, b in zip(obs.table, h)]
+                want = solver.solve(tiles, [0] * NUM_TYPES, with_arrangement=False, backend="rust") is not None
+                assert solver.can_arrange(tiles) is want
+                checked += 1
+    assert checked > 300

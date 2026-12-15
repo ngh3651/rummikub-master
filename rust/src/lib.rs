@@ -11,7 +11,7 @@
 
 #[cfg(feature = "python")]
 use pyo3::prelude::*;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 const NUM_COLORS: usize = 4;
 const MAX_VALUE: usize = 13;
@@ -930,6 +930,285 @@ fn forced_mobility(mandatory: Vec<u32>, optional: Vec<u32>, plays: Vec<Vec<u32>>
     Ok(forced_mobility_core(&mandatory, &optional, &plays, max_nodes))
 }
 
+// ---------------------------------------------------------------- can every tile be arranged?
+// The threat check asks this for every dealt world: can the table plus an opponent's whole
+// rack be laid out? Most answers are "no", and proving a "no" means exhausting every state of
+// the DP, which with jokers on a big table takes long from one end of the values and often
+// little from the other (the infeasible spot is found early or late). So the same DP, reduced
+// to yes/no, runs from both ends in turns, with a node budget that doubles, until one finishes.
+
+struct Feasible {
+    mand: [u32; NUM_TYPES],
+    jt: u32,
+    cap: [[u32; MAX_VALUE + 3]; NUM_COLORS],
+    fail: FxHashSet<u64>,
+    nodes: usize,
+    budget: usize,
+    aborted: bool,
+}
+
+impl Feasible {
+    fn new(m: &[u32]) -> Self {
+        let mut mand = [0u32; NUM_TYPES];
+        mand.copy_from_slice(&m[..NUM_TYPES]);
+        let mut cap = [[0u32; MAX_VALUE + 3]; NUM_COLORS];
+        for c in 0..NUM_COLORS {
+            for v in 1..=MAX_VALUE {
+                cap[c][v] = mand[c * MAX_VALUE + v - 1];
+            }
+        }
+        Feasible { mand, jt: mand[JOKER], cap, fail: FxHashSet::default(), nodes: 0, budget: 0, aborted: false }
+    }
+
+    /// Same states and moves as `Solver::f` with no optional tiles. A failed key is final;
+    /// a key left by an abort is not stored, so the search can resume with a larger budget.
+    fn f(&mut self, key: Key) -> bool {
+        if key.v as usize > MAX_VALUE {
+            for cc in 0..NUM_COLORS {
+                if get_n(key.state, cc, 0) != 0 || get_n(key.state, cc, 1) != 0 {
+                    return false;
+                }
+            }
+            return key.jused == self.jt;
+        }
+        let packed = key.pack();
+        if self.fail.contains(&packed) {
+            return false;
+        }
+        self.nodes += 1;
+        if self.nodes > self.budget {
+            self.aborted = true;
+            return false;
+        }
+        let jrem = self.jt - key.jused;
+        let v = key.v;
+        if key.c as usize == NUM_COLORS {
+            for jg in 0..=jrem {
+                if groups_feasible(key.r_tot, key.maxg, jg) < 0 {
+                    continue;
+                }
+                let nkey = Key { v: v + 1, c: 0, state: key.state, jused: key.jused + jg, pts: 0, r_tot: 0, maxg: 0 };
+                if self.f(nkey) {
+                    return true;
+                }
+                if self.aborted {
+                    return false;
+                }
+            }
+        } else {
+            let c = key.c as usize;
+            let u_i = self.mand[c * MAX_VALUE + (v as usize - 1)] as i32;
+            let n1 = get_n(key.state, c, 0) as i32;
+            let n2 = get_n(key.state, c, 1) as i32;
+            let n3 = get_n(key.state, c, 2) as i32;
+            let forced = n1 + n2;
+            let cap1 = self.cap[c][v as usize + 1] as i32;
+            let cap2 = self.cap[c][v as usize + 2] as i32;
+            let jrem_i = jrem as i32;
+            if forced <= u_i + jrem_i {
+                for e3 in 0..=n3 {
+                    let base = forced + e3;
+                    let smax = if v as usize >= MAX_VALUE - 1 { 0 } else { u_i + jrem_i - base };
+                    let mut s = 0;
+                    while s <= smax {
+                        let cons = base + s;
+                        let nstate = set_color(key.state, c, s as u32, n1 as u32, (n2 + e3) as u32);
+                        let mut r = 0.max(cons - jrem_i);
+                        while r <= u_i.min(cons) {
+                            let j = cons - r;
+                            let jleft = jrem_i - j;
+                            if !(s + n1 > cap1 + jleft || s > cap2 + jleft) {
+                                let g = (u_i - r) as u32;
+                                let nkey = Key {
+                                    v,
+                                    c: key.c + 1,
+                                    state: nstate,
+                                    jused: key.jused + j as u32,
+                                    pts: 0,
+                                    r_tot: key.r_tot + g,
+                                    maxg: key.maxg.max(g),
+                                };
+                                if self.f(nkey) {
+                                    return true;
+                                }
+                                if self.aborted {
+                                    return false;
+                                }
+                            }
+                            r += 1;
+                        }
+                        s += 1;
+                    }
+                }
+            }
+        }
+        self.fail.insert(packed);
+        false
+    }
+
+    /// Search on with `budget` more nodes: Some(answer), or None if the budget ran out.
+    fn run(&mut self, budget: usize) -> Option<bool> {
+        self.budget = self.nodes + budget;
+        self.aborted = false;
+        let ok = self.f(Key { v: 1, c: 0, state: 0, jused: 0, pts: 0, r_tot: 0, maxg: 0 });
+        if self.aborted {
+            None
+        } else {
+            Some(ok)
+        }
+    }
+}
+
+/// The tiles with every value v turned into 14 - v: runs read the other way, groups stay.
+fn reversed_values(m: &[u32]) -> Vec<u32> {
+    let mut out = vec![0u32; NUM_TYPES];
+    for c in 0..NUM_COLORS {
+        for v in 0..MAX_VALUE {
+            out[c * MAX_VALUE + (MAX_VALUE - 1 - v)] = m[c * MAX_VALUE + v];
+        }
+    }
+    out[JOKER] = m[JOKER];
+    out
+}
+
+/// Can *all* of these tiles be partitioned into valid sets? (`solve` with nothing optional.)
+pub fn can_arrange_core(m: &[u32]) -> bool {
+    if m.iter().all(|&x| x == 0) {
+        return true;
+    }
+    let rev = reversed_values(m);
+    let mut fwd = Feasible::new(m);
+    let mut bwd = Feasible::new(&rev);
+    let mut budget = 64usize;
+    loop {
+        if let Some(ok) = fwd.run(budget) {
+            return ok;
+        }
+        if let Some(ok) = bwd.run(budget) {
+            return ok;
+        }
+        budget *= 2;
+    }
+}
+
+#[cfg(feature = "python")]
+#[pyfunction]
+fn can_arrange(tiles: Vec<u32>) -> PyResult<bool> {
+    if tiles.len() != NUM_TYPES {
+        return Err(pyo3::exceptions::PyValueError::new_err("vectors must have length 53"));
+    }
+    Ok(can_arrange_core(&tiles))
+}
+
+// ---------------------------------------------------------------- dealing the threat check's worlds
+// CPython's Mersenne Twister and `random.shuffle`, step for step, so that a native agent
+// deals exactly the worlds the pure-Python code (the browser beta) deals from the same
+// `random.Random` state. Python hands over its state and takes back the advanced one.
+
+const MT_N: usize = 624;
+const MT_M: usize = 397;
+
+struct Mt {
+    mt: Vec<u32>,
+    index: usize,
+}
+
+impl Mt {
+    fn next_u32(&mut self) -> u32 {
+        const MAG01: [u32; 2] = [0x0, 0x9908_b0df];
+        const UPPER: u32 = 0x8000_0000;
+        const LOWER: u32 = 0x7fff_ffff;
+        if self.index >= MT_N {
+            let mt = &mut self.mt;
+            for kk in 0..MT_N - MT_M {
+                let y = (mt[kk] & UPPER) | (mt[kk + 1] & LOWER);
+                mt[kk] = mt[kk + MT_M] ^ (y >> 1) ^ MAG01[(y & 1) as usize];
+            }
+            for kk in MT_N - MT_M..MT_N - 1 {
+                let y = (mt[kk] & UPPER) | (mt[kk + 1] & LOWER);
+                mt[kk] = mt[kk + MT_M - MT_N] ^ (y >> 1) ^ MAG01[(y & 1) as usize];
+            }
+            let y = (mt[MT_N - 1] & UPPER) | (mt[0] & LOWER);
+            mt[MT_N - 1] = mt[MT_M - 1] ^ (y >> 1) ^ MAG01[(y & 1) as usize];
+            self.index = 0;
+        }
+        let mut y = self.mt[self.index];
+        self.index += 1;
+        y ^= y >> 11;
+        y ^= (y << 7) & 0x9d2c_5680;
+        y ^= (y << 15) & 0xefc6_0000;
+        y ^ (y >> 18)
+    }
+
+    /// `Random._randbelow_with_getrandbits(n)` for 1 <= n < 2**32.
+    fn below(&mut self, n: u32) -> u32 {
+        let k = 32 - n.leading_zeros();
+        loop {
+            let r = self.next_u32() >> (32 - k);
+            if r < n {
+                return r;
+            }
+        }
+    }
+
+    /// `Random.shuffle(x)`.
+    fn shuffle(&mut self, x: &mut [u32]) {
+        for i in (1..x.len()).rev() {
+            let j = self.below(i as u32 + 1) as usize;
+            x.swap(i, j);
+        }
+    }
+}
+
+/// `worlds` deals of `unseen` (tile types, shuffled in place one deal after another) into
+/// racks of `sizes` tiles, plus for each rack whether it is an initial meld by itself
+/// (asked only where `unmelded`). Returns the advanced state and index too.
+pub fn deal_worlds_core(state: Vec<u32>, index: usize, unseen: &[u32], sizes: &[usize], worlds: usize,
+                        unmelded: &[bool], initial_meld: u32)
+                        -> (Vec<u32>, usize, Vec<Vec<Vec<u32>>>, Vec<Vec<bool>>) {
+    let mut rng = Mt { mt: state, index };
+    let mut tiles = unseen.to_vec();
+    let zero = vec![0u32; NUM_TYPES];
+    let mut hands = Vec::with_capacity(worlds);
+    let mut alone = Vec::with_capacity(worlds);
+    for _ in 0..worlds {
+        rng.shuffle(&mut tiles);
+        let mut racks = Vec::with_capacity(sizes.len());
+        let mut meld = Vec::with_capacity(sizes.len());
+        let mut k = 0;
+        for (i, &s) in sizes.iter().enumerate() {
+            let mut c = vec![0u32; NUM_TYPES];
+            for &t in &tiles[k..k + s] {
+                c[t as usize] += 1;
+            }
+            k += s;
+            meld.push(unmelded[i] && c.iter().any(|&x| x > 0) && {
+                let wpre: Vec<Vec<f64>> = vec![vec![0.0]; NUM_TYPES];
+                solve_core(&c, &zero, wpre, initial_meld).is_some()
+            });
+            racks.push(c);
+        }
+        hands.push(racks);
+        alone.push(meld);
+    }
+    (rng.mt, rng.index, hands, alone)
+}
+
+#[cfg(feature = "python")]
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+fn deal_worlds(state: Vec<u32>, index: usize, unseen: Vec<u32>, sizes: Vec<usize>, worlds: usize,
+               unmelded: Vec<bool>, initial_meld: u32)
+               -> PyResult<(Vec<u32>, usize, Vec<Vec<Vec<u32>>>, Vec<Vec<bool>>)> {
+    if state.len() != MT_N || index > MT_N || sizes.len() != unmelded.len()
+        || sizes.iter().sum::<usize>() > unseen.len() || unseen.iter().any(|&t| t as usize >= NUM_TYPES)
+        || initial_meld > 127
+    {
+        return Err(pyo3::exceptions::PyValueError::new_err("bad state, sizes or tiles"));
+    }
+    Ok(deal_worlds_core(state, index, &unseen, &sizes, worlds, &unmelded, initial_meld))
+}
+
 #[cfg(feature = "python")]
 #[pymodule]
 fn rummikub_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -937,5 +1216,7 @@ fn rummikub_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(mobility_draws, m)?)?;
     m.add_function(wrap_pyfunction!(best_plays, m)?)?;
     m.add_function(wrap_pyfunction!(forced_mobility, m)?)?;
+    m.add_function(wrap_pyfunction!(can_arrange, m)?)?;
+    m.add_function(wrap_pyfunction!(deal_worlds, m)?)?;
     Ok(())
 }
