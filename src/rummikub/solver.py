@@ -369,9 +369,12 @@ def mobility_draws(mandatory: Sequence[int], optional: Sequence[int], types: Seq
     use_rust = (backend or DEFAULT_BACKEND) == "rust"
     if use_rust and _core is not None and hasattr(_core, "mobility_draws"):
         mand, opt = [int(c) for c in mandatory], [int(c) for c in optional]
-        base = _last["base"] if _last["key"] == (tuple(mand), tuple(opt), min_points) else None
-        res = _core.mobility_draws(mand, opt, [int(t) for t in types], min_points, base)
-        return [0 if r is None else int(round(r)) for r in res]
+        key = (tuple(mand), tuple(opt), min_points)
+        types = [int(t) for t in types]
+        res = _core.mobility_draws(mand, opt, types, min_points, _last["base"] if _last["key"] == key else None)
+        out = [0 if r is None else int(round(r)) for r in res]
+        _last.update(dkey=key, draws=dict(zip(types, out)))
+        return out
     out = []
     for t in types:
         opt = [int(c) for c in optional]
@@ -382,12 +385,15 @@ def mobility_draws(mandatory: Sequence[int], optional: Sequence[int], types: Seq
 
 
 # A value agent asks about one position several times in a row: its candidate plays
-# (best_plays, all weights 1 first), the mobility after each candidate (forced_mobilities)
-# and after each draw (mobility_draws). For a melded player these are all one problem, so
-# best_plays keeps what it found for the problem it last solved: the largest play (the
-# draws' lower bound) and the mobility after each play. A hit needs the very same problem,
-# so no answer changes.
-_last: dict = {"key": None, "base": None, "after": {}}
+# (best_plays, all weights 1 first), the mobility after each draw (mobility_draws) and
+# after each candidate (forced_mobilities). For a melded player these are all one problem,
+# so best_plays keeps what it found for the problem it last solved: the largest play (the
+# draws' lower bound) and the mobility after each play. The draws and the forced plays
+# keep their answers too, and `max_placed` finds there the after-state of the move just
+# made (the trainer encodes it next). A hit needs the very same problem, so no answer changes.
+_last: dict = {"key": None, "base": None, "after": {},  # best_plays
+               "dkey": None, "draws": {},                # mobility_draws
+               "fkey": None, "forced": {}}               # forced_mobilities
 
 
 def best_plays(mandatory: Sequence[int], optional: Sequence[int], weight_sets: Sequence[Weights],
@@ -439,6 +445,7 @@ def forced_mobilities(mandatory: Sequence[int], optional: Sequence[int], plays: 
             known = dict(known)
             for S, r in zip(todo, _core.forced_mobility(mand, opt, todo)):
                 known[tuple(S)] = 0 if r is None else int(r)
+        _last.update(fkey=(tuple(mand), tuple(opt)), forced=known)
         return [known[S] for S in plays]
     out = []
     for S in plays:
@@ -446,3 +453,37 @@ def forced_mobilities(mandatory: Sequence[int], optional: Sequence[int], plays: 
                   None, with_arrangement=False, backend=backend)
         out.append(0 if r is None else r.num_used)
     return out
+
+
+def _recall(mand: tuple, opt: tuple, min_points: int) -> Optional[int]:
+    """The answer of `max_placed` if one of the batched calls above already found it."""
+    if _last["key"] == (mand, opt, min_points) and _last["base"] is not None:
+        return 0 if _last["base"] == float("-inf") else int(round(_last["base"]))
+    dkey = _last["dkey"]
+    if dkey is not None and dkey[0] == mand and dkey[2] == min_points:
+        # after drawing one tile: the same problem with that tile in the rack
+        extra = [b - a for a, b in zip(dkey[1], opt)]
+        if sum(extra) == 1 and min(extra) == 0:
+            return _last["draws"].get(extra.index(1))
+    fkey = _last["fkey"]
+    if fkey is not None and min_points == 0:
+        # after playing S: S moved from the rack to the table
+        S = tuple(a - b for a, b in zip(fkey[1], opt))
+        if min(S) >= 0 and all(m == m0 + x for m, m0, x in zip(mand, fkey[0], S)):
+            return _last["forced"].get(S)
+    return None
+
+
+def max_placed(mandatory: Sequence[int], optional: Sequence[int], min_points: int = 0,
+               backend: Optional[str] = None) -> int:
+    """``solve(mandatory, optional, None, min_points).num_used`` (0 if None): the mobility
+    of a rack. The after-state of a move a value agent just chose is answered from what its
+    batched calls found (`_last`); anything else is solved."""
+    if len(mandatory) != NUM_TYPES or len(optional) != NUM_TYPES:
+        raise ValueError("count vectors must have length 53")
+    if (backend or DEFAULT_BACKEND) == "rust":
+        k = _recall(tuple(int(c) for c in mandatory), tuple(int(c) for c in optional), min_points)
+        if k is not None:
+            return k
+    r = solve(mandatory, optional, None, min_points, with_arrangement=False, backend=backend)
+    return 0 if r is None else r.num_used
