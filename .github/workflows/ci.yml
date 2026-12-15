@@ -19,6 +19,22 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: pytest -q
 
+  phone-python:
+    # The coach as it runs inside the Android app (android/): Python with numpy 1.26 only.
+    # The screen reader then uses vision/ndi.py instead of scipy/Pillow and the drag planner
+    # its no-HiGHS path; Pillow is installed only to render the synthetic test screens.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "numpy==1.26.4" pillow pytest && pip install --no-deps -e .
+      - name: tests on the phone code path
+        env:
+          RUMMIKUB_NUMPY_ONLY: "1"
+        run: pytest -q
+
   rust-core:
     runs-on: ubuntu-latest
     steps:

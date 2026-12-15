@@ -6,8 +6,7 @@ import random
 import numpy as np
 import pytest
 
-pytest.importorskip("scipy")
-pytest.importorskip("PIL")
+pytest.importorskip("PIL")   # renders the test screens; without scipy the planner uses its fallback
 
 from rummikub.agents.value import ValueAgent  # noqa: E402
 from rummikub.coach.board import Board  # noqa: E402

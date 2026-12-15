@@ -69,6 +69,9 @@ class ScreenProfile:
     tile_ratio: float = 0.70                    # tile width / tile height
     rack_area: Optional[Box] = None             # widest the rack gets (lattice mode)
     rack_pitch: float = 0.0                     # rack column pitch / screen width (lattice mode)
+    # --- buttons the phone overlay points at (optional) -------------------------------------
+    draw_button: Optional[Box] = None           # draw a tile ("+", shows the pool count)
+    confirm_button: Optional[Box] = None        # end the turn (appears once tiles were moved)
     notes: str = ""
 
     def to_json(self) -> str:
@@ -79,7 +82,8 @@ class ScreenProfile:
         d = json.loads(text)
         for k in ("board", "rack", "timer", "board_grid", "rack_grid", "face_rgb", "highlight_rgb",
                   "count_rgb", "count_area", "timer_rgb", "glyph_band", "presence_band", "ring_band",
-                  "ring_angles", "ring_bg_rgb", "pool", "lattice_ratio", "rack_area"):
+                  "ring_angles", "ring_bg_rgb", "pool", "lattice_ratio", "rack_area", "draw_button",
+                  "confirm_button"):
             if d.get(k) is not None:
                 d[k] = tuple(d[k])
         d["panels"] = [tuple(p) for p in d.get("panels", [])]
