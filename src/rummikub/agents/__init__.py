@@ -194,8 +194,9 @@ class CasualAgent(Agent):
 def make_agent(spec: str, seed: int = 0) -> Agent:
     """Build an agent from a short name (used by multi-process runners).
 
-    ``value:<model.npz>`` is the learned agent; ``search:<model.npz>[?k=4&d=16]`` the
-    same network with decision-time search. See ``styles.py`` for the style bots.
+    ``value:<model.npz>[?t=24&det=1]`` is the learned agent (options: see below);
+    ``search:<model.npz>[?k=4&d=16]`` the same network with decision-time search. See
+    ``styles.py`` for the style bots.
     """
     from .styles import make_style
 
@@ -214,7 +215,13 @@ def make_agent(spec: str, seed: int = 0) -> Agent:
         from .value import ValueAgent
 
         path, opts = parse_options(spec.split(":", 1)[1])
-        return ValueAgent(MLP.load(path), seed=seed, hold_jokers=opts.get("hj", "0") == "1")
+        # value:<model.npz>?t=24&det=1&eg=1  (t = threat worlds, tk = options checked, det = same
+        # position -> same move, eg = 2-player empty-pool endgame search, go=0 = old behaviour
+        # that may skip a winning go-out, n = candidates)
+        return ValueAgent(MLP.load(path), seed=seed, hold_jokers=opts.get("hj", "0") == "1",
+                          n_random=int(opts.get("n", 12)), take_wins=opts.get("go", "1") == "1",
+                          threat_worlds=int(opts.get("t", 0)), threat_top=int(opts.get("tk", 6)),
+                          deterministic=opts.get("det", "0") == "1", endgame=opts.get("eg", "0") == "1")
     if spec.startswith("search:"):
         from .search import make_search_agent
 

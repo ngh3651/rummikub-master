@@ -110,10 +110,18 @@ class GameState:
     done: bool = False
     winners: list[int] = field(default_factory=list)
     history: list[Event] = field(default_factory=list)
+    # duplicate measurement: odd seats draw from the front of the pool, even seats from the end
+    split_draws: bool = False
 
     # ------------------------------------------------------------------ setup
     @classmethod
-    def new(cls, rules: Rules = Rules(), seed: Optional[int] = None, first_player: int = 0) -> "GameState":
+    def new(cls, rules: Rules = Rules(), seed: Optional[int] = None, first_player: int = 0,
+            split_draws: bool = False) -> "GameState":
+        """``split_draws``: for duplicate matches (arena.run_duplicate_parallel). The pool is a
+        uniformly shuffled sequence, so a tile taken from its front is as random as one taken
+        from its end, and nobody sees the order: the game is unchanged. But each seat's draws
+        then no longer depend on what the other seat did, so swapping the racks between two
+        agents swaps all of the deal's luck, the draws included."""
         rng = random.Random(seed)
         pool = tiles_from_counts(full_deck(rules.copies, rules.jokers))
         rng.shuffle(pool)
@@ -130,6 +138,7 @@ class GameState:
             pool=pool,
             melded=[rules.initial_meld <= 0] * rules.num_players,
             current=first_player,
+            split_draws=split_draws,
         )
 
     # ------------------------------------------------------------------ queries
@@ -180,7 +189,7 @@ class GameState:
         self._check(action, p)
         if action.is_draw:
             if self.pool:
-                self.hands[p][self.pool.pop()] += 1
+                self.hands[p][self.pool.pop(0) if self.split_draws and p % 2 else self.pool.pop()] += 1
                 self.history.append(Event(p, "draw"))
                 self.passes_in_a_row = 0
             else:
@@ -241,9 +250,9 @@ class GameState:
 
 
 def play_game(agents, rules: Rules = Rules(), seed: Optional[int] = None, first_player: int = 0,
-              verbose: bool = False) -> GameState:
+              verbose: bool = False, split_draws: bool = False) -> GameState:
     """Run one game. ``agents[i].act(observation) -> Action``."""
-    g = GameState.new(rules, seed=seed, first_player=first_player)
+    g = GameState.new(rules, seed=seed, first_player=first_player, split_draws=split_draws)
     while not g.done:
         obs = g.observation()
         action = agents[g.current].act(obs)

@@ -14,9 +14,11 @@ out) split the win. The maximum-likelihood ratings are found with the MM algorit
 ``greedy-tiles`` = 1000 (or the mean = 1000 if it is absent). 95% intervals come from a
 bootstrap over games.
 
-2-player ladders are full round robins (every pair, the same deals for every pair,
-first move alternating). 4-player ladders cycle through all 4-agent combinations in
-shuffled seat orders, rotating the first player.
+2-player ladders are full round robins in the duplicate format: every pair plays each
+deal twice with the racks swapped (the same seat moves first), the same deals for every
+pair, first move alternating between deals. The bootstrap resamples whole deals, so the
+intervals account for the two games of a deal being linked. 4-player ladders cycle
+through all 4-agent combinations in shuffled seat orders, rotating the first player.
 """
 
 from __future__ import annotations
@@ -60,6 +62,7 @@ class LadderResult:
     rewards: np.ndarray            # (games, k) 1 win / 0 loss / split ties
     turns: np.ndarray              # (games,)
     seconds: float
+    groups: np.ndarray = field(default=None)  # type: ignore  # games sharing a deal (2p duplicate)
     elo: np.ndarray = field(default=None)  # type: ignore
     lo: np.ndarray = field(default=None)   # type: ignore
     hi: np.ndarray = field(default=None)   # type: ignore
@@ -134,9 +137,13 @@ def rate(res: LadderResult, bootstrap: int = 300, seed: int = 0) -> LadderResult
     n = len(res.labels)
     res.elo = _anchor(fit_luce(res.players, res.rewards, n), res.labels)
     rng = np.random.default_rng(seed)
+    groups = res.groups if res.groups is not None else np.arange(res.games)
+    uniq, inv = np.unique(groups, return_inverse=True)
+    members = [np.flatnonzero(inv == k) for k in range(len(uniq))]
     samples = []
     for _ in range(bootstrap):
-        idx = rng.integers(0, res.games, res.games)
+        pick = rng.integers(0, len(uniq), len(uniq))
+        idx = np.concatenate([members[k] for k in pick])
         samples.append(_anchor(fit_luce(res.players[idx], res.rewards[idx], n), res.labels))
     S = np.array(samples) if samples else np.array([res.elo])
     res.lo = np.percentile(S, 2.5, axis=0)
@@ -145,11 +152,14 @@ def rate(res: LadderResult, bootstrap: int = 300, seed: int = 0) -> LadderResult
 
 
 # --------------------------------------------------------------------- playing
-def schedule_2p(n_agents: int, games_per_pair: int, seed: int) -> list[tuple[tuple[int, ...], int, int]]:
+def schedule_2p(n_agents: int, games_per_pair: int, seed: int) -> list[tuple[tuple[int, ...], int, int, int]]:
+    """Duplicate round robin: (seats, deal seed, first seat, deal group) per game."""
     jobs = []
-    for a, b in itertools.combinations(range(n_agents), 2):
+    for k, (a, b) in enumerate(itertools.combinations(range(n_agents), 2)):
         for g in range(games_per_pair):
-            jobs.append(((a, b), seed + g, g % 2))  # same deals for every pair
+            d = g // 2  # the same deals for every pair; each deal twice, racks swapped
+            seats = (a, b) if g % 2 == 0 else (b, a)
+            jobs.append((seats, seed + d, d % 2, k * games_per_pair + d))
     return jobs
 
 
@@ -166,7 +176,7 @@ def schedule_multi(n_agents: int, k: int, games: int, seed: int) -> list[tuple[t
             for first in range(k):
                 if g >= games:
                     break
-                jobs.append((tuple(seats), seed + g, first))
+                jobs.append((tuple(seats), seed + g, first, g))
                 g += 1
     return jobs
 
@@ -177,7 +187,8 @@ def _play(args):
     from .game import play_game
 
     agents = [make_agent(specs[i], seed=seed * 31 + s) for s, i in enumerate(seats)]
-    st = play_game(agents, Rules(num_players=n), seed=seed, first_player=first)
+    # 2 players: duplicate deals, each seat drawing from its own end of the pool (arena.py)
+    st = play_game(agents, Rules(num_players=n), seed=seed, first_player=first, split_draws=n == 2)
     return seats, st.rewards(), st.turn
 
 
@@ -200,6 +211,7 @@ def run_ladder(specs: list[str], num_players: int, games: int, seed: int = 0,
     P = np.zeros((len(jobs), num_players), dtype=np.int64)
     R = np.zeros((len(jobs), num_players))
     T = np.zeros(len(jobs), dtype=np.int64)
+    G = np.array([jobs[i][3] for i in order], dtype=np.int64)
     with mp.get_context("fork").Pool(workers) as pool:
         args = [(real, jobs[i][0], num_players, jobs[i][1], jobs[i][2]) for i in order]
         for k, (seats, rewards, turns) in enumerate(pool.imap(_play, args, chunksize=4)):
@@ -208,7 +220,7 @@ def run_ladder(specs: list[str], num_players: int, games: int, seed: int = 0,
             T[k] = turns
             if progress and (k + 1) % 200 == 0:
                 print(f"  {k + 1}/{len(jobs)} games, {time.perf_counter() - t0:.0f}s", flush=True)
-    return LadderResult(labels, num_players, P, R, T, time.perf_counter() - t0)
+    return LadderResult(labels, num_players, P, R, T, time.perf_counter() - t0, groups=G)
 
 
 # --------------------------------------------------------------------- report

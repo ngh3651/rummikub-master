@@ -180,6 +180,24 @@ def test_calibration_fit_and_apply():
     assert 0 < calibration.apply(true[:4], 0.5, 3, 10) < 1
 
 
+def test_calibration_is_not_extrapolated_beyond_its_games():
+    from rummikub import calibration
+
+    # games where the opponent never held fewer than 6 tiles
+    rng = random.Random(1)
+    rows = [(rng.random() * 0.9 + 0.05, rng.randint(6, 30), rng.randint(3, 25), float(rng.random() < 0.5))
+            for _ in range(3000)]
+    fitted = calibration.fit_display(rows, min_count=50)
+    lo, hi = fitted["opp_min"]
+    assert 6 <= lo <= 7 and 29 <= hi <= 30 and fitted["my_now"][0] >= 3
+    # one opponent tile is shown like the smallest count the games reached
+    assert calibration.apply(fitted, 0.5, 1, 10) == calibration.apply(fitted, 0.5, lo, 10)
+    assert calibration.apply(fitted, 0.5, 99, 10) == calibration.apply(fitted, 0.5, hi, 10)
+    # inside the range a dict fit equals its plain coefficients
+    assert calibration.apply(fitted, 0.4, 12, 10) == calibration.apply(fitted["coef"], 0.4, 12, 10)
+    assert calibration.support([1, 2, 3, 4, 5], min_count=2) == [2, 4]
+
+
 def test_beta_hint_uses_calibration():
     from rummikub.play import Session
 
