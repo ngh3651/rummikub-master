@@ -7,6 +7,7 @@ import pytest
 
 from rummikub import solver
 from rummikub.agents import GreedyAgent
+from rummikub.agents.candidates import candidate_plays
 from rummikub.agents.value import ValueAgent
 from rummikub.features import DIM_V1, DIM_V2, encode
 from rummikub.game import GameState, Rules
@@ -40,6 +41,20 @@ def test_pure_mlp_matches_numpy():
     X = np.random.default_rng(0).random((5, DIM_V1)).astype(np.float32)
     pure = PureMLP([p.tolist() for p in net.params])
     assert np.allclose(pure(X.tolist()), net.predict(X), atol=1e-5)
+
+
+def test_lite_batched_draw_features_match_one_solve_per_draw():
+    net = MLP(DIM_V2, (8,), seed=1)
+    b = LiteValueAgent(lambda X: net.predict(np.asarray(X, dtype=np.float32)), version=2, n_random=4)
+    max_turns = 10_000 if solver.DEFAULT_BACKEND == "rust" else 6
+    g = GameState.new(Rules(num_players=3), seed=23)
+    while not g.done and g.turn < max_turns:
+        obs = g.observation()
+        types = [t for t, u in enumerate(obs.unseen) if u > 0]
+        assert b._draws(obs, types) == [b._after_draw(obs, t) for t in types]
+        plays = candidate_plays(obs, random.Random(g.turn), 4)
+        assert b._plays(obs, plays) == [b._after_play(obs, S) for S in plays]
+        g.step(b.act(obs))
 
 
 @pytest.mark.parametrize("n", [2, 4])

@@ -38,11 +38,17 @@ def mobility_list(rules: Rules, hand: Sequence[int], table: Sequence[int], melde
     else:
         res = solver.solve(_EMPTY, hand, None, min_points=rules.initial_meld, with_arrangement=False)
     k = res.num_used if res is not None else 0
+    return mobility_of(k, n)
+
+
+def mobility_of(k: int, n: int) -> list[float]:
+    if n == 0:
+        return [0.0, 0.0, 1.0]
     return [k / 14.0, 1.0 if k > 0 else 0.0, 1.0 if k == n else 0.0]
 
 
 def encode_list(rules: Rules, me: int, hand, table, melded, hand_sizes, pool_size: int,
-                version: int = 2) -> list[float]:
+                version: int = 2, mobility_k: Optional[int] = None) -> list[float]:
     deck = [rules.copies] * NUM_TYPES
     deck[-1] = rules.jokers
     unseen = [d - h - t for d, h, t in zip(deck, hand, table)]
@@ -63,7 +69,8 @@ def encode_list(rules: Rules, me: int, hand, table, melded, hand_sizes, pool_siz
         else:
             x.extend([0.0, 0.0, 0.0])
     if version >= 2:
-        x.extend(mobility_list(rules, hand, table, bool(melded[me])))
+        x.extend(mobility_list(rules, hand, table, bool(melded[me])) if mobility_k is None
+                 else mobility_of(mobility_k, sum(int(c) for c in hand)))
     return x
 
 
@@ -88,7 +95,7 @@ class LiteValueAgent:
         # 2 players, empty pool: everything is known, read two plies ahead (endgame.py)
         self.endgame = endgame
 
-    def _after_play(self, obs: Observation, S) -> list[float]:
+    def _after_play(self, obs: Observation, S, mobility_k: Optional[int] = None) -> list[float]:
         me = obs.player
         hand = [h - s for h, s in zip(obs.hand, S)]
         table = [a + s for a, s in zip(obs.table, S)]
@@ -96,9 +103,17 @@ class LiteValueAgent:
         melded[me] = True
         sizes = list(obs.hand_sizes)
         sizes[me] = sum(hand)
-        return encode_list(obs.rules, me, hand, table, melded, sizes, obs.pool_size, self.version)
+        return encode_list(obs.rules, me, hand, table, melded, sizes, obs.pool_size, self.version, mobility_k)
 
-    def _after_draw(self, obs: Observation, tile: Optional[int]) -> list[float]:
+    def _plays(self, obs: Observation, plays: list[list[int]]) -> list[list[float]]:
+        """Features after each play; the largest next play after each comes from one call
+        (solver.forced_mobilities), as in the NumPy agent."""
+        ks: list = [None] * len(plays)
+        if self.version >= 2:
+            ks = solver.forced_mobilities([int(c) for c in obs.table], [int(c) for c in obs.hand], plays)
+        return [self._after_play(obs, S, k) for S, k in zip(plays, ks)]
+
+    def _after_draw(self, obs: Observation, tile: Optional[int], mobility_k: Optional[int] = None) -> list[float]:
         me = obs.player
         hand = list(obs.hand)
         sizes = list(obs.hand_sizes)
@@ -107,18 +122,29 @@ class LiteValueAgent:
             hand[tile] += 1
             sizes[me] += 1
             pool -= 1
-        return encode_list(obs.rules, me, hand, obs.table, obs.melded, sizes, pool, self.version)
+        return encode_list(obs.rules, me, hand, obs.table, obs.melded, sizes, pool, self.version, mobility_k)
 
     def _value_after(self, view: Observation, S) -> float:
         x = self._after_draw(view, None) if S is None else self._after_play(view, S)
         return float(self.predict([x])[0])
+
+    def _draws(self, obs: Observation, types: list[int]) -> list[list[float]]:
+        """Features after drawing each of ``types``; the largest play after each draw comes
+        from one batched solve (solver.mobility_draws), as in the NumPy agent."""
+        ks: list = [None] * len(types)
+        if self.version >= 2:
+            melded = bool(obs.melded[obs.player])
+            ks = solver.mobility_draws([int(c) for c in obs.table] if melded else _EMPTY,
+                                       [int(c) for c in obs.hand], types,
+                                       0 if melded else obs.rules.initial_meld)
+        return [self._after_draw(obs, t, k) for t, k in zip(types, ks)]
 
     def draw_value(self, obs: Observation) -> float:
         if obs.pool_size == 0:
             return float(self.predict([self._after_draw(obs, None)])[0])
         unseen = obs.unseen
         types = [t for t in range(NUM_TYPES) if unseen[t] > 0]
-        p = self.predict([self._after_draw(obs, t) for t in types])
+        p = self.predict(self._draws(obs, types))
         w = [unseen[t] for t in types]
         return float(sum(float(a) * b for a, b in zip(p, w)) / sum(w))
 
@@ -130,7 +156,7 @@ class LiteValueAgent:
         out = [Option(self.draw_value(obs), None)]
         if plays:
             n = sum(obs.hand)
-            for v, S in zip(self.predict([self._after_play(obs, S) for S in plays]), plays):
+            for v, S in zip(self.predict(self._plays(obs, plays)), plays):
                 wins = self.take_wins and sum(S) == n
                 out.append(Option(1.0 if wins else float(v), S, wins=wins))
         out.sort(key=lambda o: (-o.score, not o.wins))  # a win first, even against a saturated 1.0

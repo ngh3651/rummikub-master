@@ -17,6 +17,8 @@ rack. The network still decides what these are worth.
 
 from __future__ import annotations
 
+from typing import Optional
+
 import numpy as np
 
 from . import solver
@@ -55,7 +57,27 @@ def mobility(rules: Rules, hand, table, melded_me: bool) -> np.ndarray:
     else:
         res = solver.solve(_EMPTY, hand, None, min_points=rules.initial_meld, with_arrangement=False)
     k = res.num_used if res is not None else 0
+    return mobility_of(k, n)
+
+
+def mobility_of(k: int, n: int) -> np.ndarray:
+    """The mobility features of a rack of ``n`` tiles whose largest play has ``k`` tiles."""
+    if n == 0:
+        return np.array([0.0, 0.0, 1.0], dtype=np.float32)
     return np.array([k / 14.0, 1.0 if k > 0 else 0.0, 1.0 if k == n else 0.0], dtype=np.float32)
+
+
+def draw_mobilities(rules: Rules, hand, table, melded_me: bool, types) -> list[int]:
+    """Largest play after drawing each tile type in ``types`` (solver.mobility_draws)."""
+    if melded_me:
+        return solver.mobility_draws(table, hand, types)
+    return solver.mobility_draws(_EMPTY, hand, types, min_points=rules.initial_meld)
+
+
+def play_mobilities(hand, table, plays) -> list[int]:
+    """Largest next play after each play S in ``plays`` (melded once S is down), the
+    mobility of the after-state (solver.forced_mobilities)."""
+    return solver.forced_mobilities(table, hand, plays)
 
 _VALUES = np.array([t % 13 + 1 for t in range(52)] + [30], dtype=np.float32)
 
@@ -65,8 +87,9 @@ def _planes(c: np.ndarray) -> np.ndarray:
 
 
 def encode(rules: Rules, me: int, hand, table, melded, hand_sizes, pool_size: int,
-           version: int = 1) -> np.ndarray:
-    """``hand``/``table`` are count vectors *after* the move; ``hand_sizes`` likewise."""
+           version: int = 1, mobility_k: Optional[int] = None) -> np.ndarray:
+    """``hand``/``table`` are count vectors *after* the move; ``hand_sizes`` likewise.
+    ``mobility_k``: the size of the largest play from this rack, if already known."""
     h = np.asarray(hand, dtype=np.int16)
     t = np.asarray(table, dtype=np.int16)
     deck = np.full(NUM_TYPES, rules.copies, dtype=np.int16)
@@ -97,5 +120,6 @@ def encode(rules: Rules, me: int, hand, table, melded, hand_sizes, pool_size: in
         k += 3
     assert k == DIM_V1
     if version >= 2:
-        x[k:k + N_MOBILITY] = mobility(rules, h, t, bool(melded[me]))
+        x[k:k + N_MOBILITY] = (mobility(rules, h, t, bool(melded[me])) if mobility_k is None
+                               else mobility_of(mobility_k, int(h.sum())))
     return x
