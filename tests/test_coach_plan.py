@@ -1,20 +1,17 @@
 """Coach planning: fewest-drag rearrangement, step instructions, step tracking."""
 
-import random
-
 import pytest
 
 pytest.importorskip("scipy")
 
-from rummikub import solver  # noqa: E402
-from rummikub.agents import GreedyAgent  # noqa: E402
 from rummikub.coach.board import Board, is_valid_ordered, set_ko, tile_ko  # noqa: E402
 from rummikub.coach.rearrange import _plan_fallback, enumerate_patterns, plan  # noqa: E402
 from rummikub.coach.steps import josa, make_plan  # noqa: E402
 from rummikub.coach.tracker import StepTracker  # noqa: E402
-from rummikub.game import GameState, Rules  # noqa: E402
 from rummikub.sets import is_valid_set  # noqa: E402
 from rummikub.tiles import JOKER, counts_from_tiles, parse_tiles  # noqa: E402
+
+from positions import positions as _positions  # noqa: E402
 
 
 def C(s):
@@ -65,31 +62,6 @@ def test_initial_meld_does_not_touch_table():
     assert r.played == C("K10 K11 K12") and r.kept == 3      # 33 points, from the rack only
     assert all(tg.anchor is None for tg in r.targets)
     assert plan([T("R3 R4 R5")], C("K1 K2 K3"), None, melded=False) is None  # only 6 points
-
-
-def _positions(n, seed=0, players=2):
-    rng = random.Random(seed)
-    out = []
-    s = 0
-    while len(out) < n:
-        g = GameState.new(Rules(num_players=players), seed=1000 + s)
-        s += 1
-        ag = GreedyAgent("tiles")
-        for _ in range(rng.randint(6, 40)):
-            if g.done:
-                break
-            g.step(ag.act(g.observation()))
-        if g.done:
-            continue
-        obs = g.observation()
-        if not obs.melded[obs.player] or sum(obs.table) == 0:
-            continue
-        res = solver.solve(obs.table, obs.hand, None)
-        if res is None or res.num_used == 0:
-            continue
-        sets = [[t for t, _ in st] for st in solver.arrange(obs.table)]
-        out.append((sets, obs.hand, res.used))
-    return out
 
 
 @pytest.mark.parametrize("seed", [0, 1])

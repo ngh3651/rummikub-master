@@ -97,6 +97,11 @@
   - `CoachFrame`, `Geometry`, `Frames`: JSON 해석, 좌표 계산, 픽셀 변환 (순수 Kotlin, JVM 단위 테스트)
 - Python: Chaquopy 17 (Python 3.13, NumPy). `src/`가 그대로 앱에 들어가고, `models/`와 `profiles/`는
   빌드할 때 `rummikub_assets` 패키지로 복사돼요. 폰에서는 SciPy와 Pillow 없이 돌아가야 해요.
+  - 화면 인식의 SciPy·Pillow 연산은 `coach/vision/ndi.py`가 NumPy만으로 같은 결과를 내요 (PC와 결과 일치 테스트).
+  - 끌기가 가장 적은 재배치는 PC에서는 정수계획법(HiGHS)으로 풀지만, 폰에서는 `coach/repair.py`의 탐색
+    계획기가 맡아요. 무작위 판 120개 중 118개에서 PC와 같은 끌기 수예요 ([COACH.md 2.1](COACH.md)).
+  - PC에서 폰과 같은 조건으로 시험: `RUMMIKUB_NUMPY_ONLY=1`로 테스트를 돌리면 SciPy·Pillow가 있어도 NumPy 경로를
+    써요 (CI의 `phone-python` 작업). 녹화나 스크린샷으로 오버레이를 미리 보기: `scripts/phone_overlay_preview.py`.
 - CI: `.github/workflows/android.yml`
   - **build**: APK + JVM 단위 테스트 › 아티팩트 `rummikub-coach-apk`
   - **emulator**: API 34 에뮬레이터에서 Python 코치 실행 확인 + 만든 게임 상태로 오버레이 그림 PNG ›
