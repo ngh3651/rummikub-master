@@ -6,7 +6,7 @@ import numpy as np
 
 from rummikub.agents import make_agent
 from rummikub.arena import run_duplicate_parallel
-from rummikub.game import Action, Observation, Rules
+from rummikub.game import Action, GameState, Observation, Rules
 from rummikub.ladder import rate, run_ladder, schedule_2p
 from rummikub.tiles import counts_from_tiles, parse_tiles
 
@@ -40,6 +40,38 @@ def test_duplicate_match_resumes_from_its_file(tmp_path):
     assert again.deal_scores == r.deal_scores and len(out.read_text().splitlines()) == 6
     rows = [json.loads(line) for line in out.read_text().splitlines()]
     assert {tuple(x["seats"]) for x in rows} == {(0, 1), (1, 0)}
+    assert all(x["split_draws"] for x in rows)
+    # games of the other format in the same file are not reused
+    shared = run_duplicate_parallel(["greedy-tiles", "hoarder99"], 3, seed=5, workers=2, out=str(out),
+                                    split_draws=False)
+    assert shared.deals == 3 and len(out.read_text().splitlines()) == 12
+
+
+def _draws(seed, seat1_plays, split):
+    """Tiles seat 0 draws in its first 10 turns while seat 1 plays (greedy) or only draws."""
+    g = GameState.new(Rules(num_players=2), seed=seed, split_draws=split)
+    greedy = make_agent("greedy-tiles")
+    got = []
+    for _ in range(20):
+        if g.current == 0:
+            before = list(g.hands[0])
+            g.step(Action.draw())
+            got.append([i for i, (a, b) in enumerate(zip(before, g.hands[0])) if a != b][0])
+        else:
+            g.step(greedy.act(g.observation()) if seat1_plays else Action.draw())
+        assert g.tile_count() == 106
+    return got
+
+
+def test_split_draws_give_each_seat_its_own_draws():
+    # one shared pile: once seat 1 plays instead of drawing, seat 0 gets different tiles
+    changed = sum(_draws(s, True, False) != _draws(s, False, False) for s in range(6))
+    assert changed >= 4
+    # each seat drawing from its own end: seat 0's tiles never depend on what seat 1 did
+    assert all(_draws(s, True, True) == _draws(s, False, True) for s in range(6))
+    # the deal itself is the same deal
+    a, b = GameState.new(Rules(num_players=2), seed=9), GameState.new(Rules(num_players=2), seed=9, split_draws=True)
+    assert a.hands == b.hands and sorted(a.pool) == sorted(b.pool)
 
 
 def test_ladder_bootstrap_resamples_whole_deals():

@@ -187,7 +187,8 @@ def _play(args):
     from .game import play_game
 
     agents = [make_agent(specs[i], seed=seed * 31 + s) for s, i in enumerate(seats)]
-    st = play_game(agents, Rules(num_players=n), seed=seed, first_player=first)
+    # 2 players: duplicate deals, each seat drawing from its own end of the pool (arena.py)
+    st = play_game(agents, Rules(num_players=n), seed=seed, first_player=first, split_draws=n == 2)
     return seats, st.rewards(), st.turn
 
 

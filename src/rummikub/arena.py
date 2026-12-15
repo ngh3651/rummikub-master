@@ -2,9 +2,12 @@
 
 ``run_duplicate_parallel`` is the low-noise format for 2 players (PLAN_V2 stage 0): every
 deal is played twice with the racks swapped between the agents, the same seat moving
-first, like duplicate bridge. Most of a deal's luck (who got the good rack, which tiles
-come off the pool first) then cancels out, and the confidence interval is computed over
-deals, not games.
+first, like duplicate bridge, and the confidence interval is computed over deals, not
+games. With one shared draw pile, swapping the racks does not swap the draws: every play
+instead of a draw shifts which tile goes to whom, so after a few turns the two games of a
+deal had independent luck (measured: no narrower interval). So each seat draws from its
+own end of the shuffled pool (``GameState.split_draws``), which leaves the game itself
+unchanged and makes the swap complete.
 """
 
 from __future__ import annotations
@@ -92,11 +95,11 @@ def run_match_parallel(specs: list[str], games: int, rules: Rules | None = None,
 
 # ------------------------------------------------------------------ duplicate format (2 players)
 def _play_seated(args):
-    specs, seats, seed, first = args
+    specs, seats, seed, first, split = args
     from .agents import make_agent
 
     agents = [make_agent(specs[i], seed=seed * 31 + s) for s, i in enumerate(seats)]
-    state = play_game(agents, Rules(num_players=len(seats)), seed=seed, first_player=first)
+    state = play_game(agents, Rules(num_players=len(seats)), seed=seed, first_player=first, split_draws=split)
     rewards = state.rewards()
     return seed, list(seats), [rewards[seats.index(i)] for i in range(len(specs))], state.turn
 
@@ -134,11 +137,12 @@ class DuplicateResult:
 
 
 def run_duplicate_parallel(specs: list[str], deals: int, seed: int = 0, workers: Optional[int] = None,
-                           out: Optional[str] = None) -> DuplicateResult:
+                           out: Optional[str] = None, split_draws: bool = True) -> DuplicateResult:
     """2 agents, ``deals`` deals, each played twice with the racks swapped (same first seat).
 
     With ``out`` every finished game is appended to that JSON-lines file at once, and games
-    already in it are not played again, so a run that was cut off resumes where it stopped."""
+    already in it (played with the same ``split_draws``) are not played again, so a run that
+    was cut off resumes where it stopped."""
     import multiprocessing as mp
 
     assert len(specs) == 2, "the duplicate format is for 2 players"
@@ -146,14 +150,15 @@ def run_duplicate_parallel(specs: list[str], deals: int, seed: int = 0, workers:
     for d in range(deals):
         first = d % 2
         for seats in ((0, 1), (1, 0)):
-            jobs.append((specs, seats, seed + d, first))
+            jobs.append((specs, seats, seed + d, first, split_draws))
     done: dict[tuple[int, int], tuple[list[float], int]] = {}
     path = Path(out) if out else None
     if path and path.exists():
         for line in path.read_text().splitlines():
             if line.strip():
                 r = json.loads(line)
-                done[(r["seed"], r["seats"][0])] = (r["rewards"], r["turns"])
+                if r.get("split_draws", False) == split_draws:
+                    done[(r["seed"], r["seats"][0])] = (r["rewards"], r["turns"])
     todo = [j for j in jobs if (j[2], j[1][0]) not in done]
     t0 = time.perf_counter()
     f = open(path, "a") if path else None
@@ -163,7 +168,8 @@ def run_duplicate_parallel(specs: list[str], deals: int, seed: int = 0, workers:
                 for seed_, seats, rewards, turns in pool.imap_unordered(_play_seated, todo, chunksize=2):
                     done[(seed_, seats[0])] = (rewards, turns)
                     if f:
-                        f.write(json.dumps({"seed": seed_, "seats": seats, "rewards": rewards, "turns": turns}) + "\n")
+                        f.write(json.dumps({"seed": seed_, "seats": seats, "rewards": rewards, "turns": turns,
+                                            "split_draws": split_draws}) + "\n")
                         f.flush()
     finally:
         if f:

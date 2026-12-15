@@ -4,8 +4,10 @@
     python scripts/match.py "search:models/m4.npz?k=3&d=8" tactician tactician tactician --games 400
     python scripts/match.py "value:models/m5.npz?t=24&det=1" hoarder99 --duplicate 500 --out runs/m5x_h99.jsonl
 
-``--duplicate N`` (2 players): N deals, each played twice with the racks swapped; the
-interval is computed over deals (much tighter for the same number of games).
+``--duplicate N`` (2 players): N deals, each played twice with the racks swapped and each
+seat drawing from its own end of the pool, so the two games of a deal share all of its
+luck; the interval is computed over deals. ``--shared-draws`` keeps the one draw pile
+(the format before 2026-12-15, kept for comparison).
 """
 
 import argparse
@@ -31,9 +33,11 @@ def main() -> None:
     ap.add_argument("--duplicate", type=int, default=0, metavar="DEALS",
                     help="2 players: play DEALS deals twice each with the racks swapped")
     ap.add_argument("--out", default=None, help="--duplicate: append every game here and resume from it")
+    ap.add_argument("--shared-draws", action="store_true", help="--duplicate: one draw pile for both seats")
     a = ap.parse_args()
     if a.duplicate:
-        r = run_duplicate_parallel(a.agents, a.duplicate, seed=a.seed, workers=a.workers, out=a.out)
+        r = run_duplicate_parallel(a.agents, a.duplicate, seed=a.seed, workers=a.workers, out=a.out,
+                                   split_draws=not a.shared_draws)
     else:
         r = run_match_parallel(a.agents, a.games, Rules(num_players=len(a.agents)), seed=a.seed, workers=a.workers)
     print(r.summary(), flush=True)
