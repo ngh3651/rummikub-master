@@ -156,6 +156,7 @@ pytest -q                                   # 규칙·솔버·백엔드 대조 �
 python scripts/baseline_arena.py --games 2000
 python scripts/train_m3.py --out runs/m4 --init-weights models/m3_v2.npz --league-prob 0.5 \
     --snapshot-every 15 --styles human75 hoarder --minutes 70     # 섞인 상대 학습 (이어서 실행 가능)
+python scripts/nightly.py train --variant signal --minutes 5      # 밤 학습 변형 하나 (configs/nightly.json)
 python scripts/match.py value:models/m4.npz tactician --games 400  # 1:1 대전
 python scripts/ladder.py --games-2p 200 --games-4p 1200            # Elo 순위표 (docs/ladder.md)
 python scripts/decision_stats.py models/m4.npz --games 120         # greedy와 결정 비교

@@ -174,7 +174,9 @@ class LiteValueAgent:
         return [(o.score, o.play) for o in self.analyse(obs)]
 
     def act(self, obs: Observation) -> Action:
-        options = self.analyse(obs, prune=not self.epsilon)
+        # only the best move needs its exact score: an exploring move is drawn uniformly
+        # from all the options, whatever their order
+        options = self.analyse(obs, prune=True)
         choice = options[0].play
         if self.epsilon and not options[0].wins and self.rng.random() < self.epsilon:
             choice = self.rng.choice(options).play
