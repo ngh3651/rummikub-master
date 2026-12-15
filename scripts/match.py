@@ -7,7 +7,9 @@
 ``--duplicate N`` (2 players): N deals, each played twice with the racks swapped and each
 seat drawing from its own end of the pool, so the two games of a deal share all of its
 luck; the interval is computed over deals. ``--shared-draws`` keeps the one draw pile
-(the format before 2026-12-15, kept for comparison).
+(the format before 2026-12-15, kept for comparison). ``--luck`` also reports every game's
+result minus the luck of its draws, read by a value network (rummikub/luck.py): the same
+expectation, a narrower interval.
 """
 
 import argparse
@@ -34,10 +36,11 @@ def main() -> None:
                     help="2 players: play DEALS deals twice each with the racks swapped")
     ap.add_argument("--out", default=None, help="--duplicate: append every game here and resume from it")
     ap.add_argument("--shared-draws", action="store_true", help="--duplicate: one draw pile for both seats")
+    ap.add_argument("--luck", action="store_true", help="--duplicate: also the luck-adjusted result")
     a = ap.parse_args()
     if a.duplicate:
         r = run_duplicate_parallel(a.agents, a.duplicate, seed=a.seed, workers=a.workers, out=a.out,
-                                   split_draws=not a.shared_draws)
+                                   split_draws=not a.shared_draws, luck=a.luck)
     else:
         r = run_match_parallel(a.agents, a.games, Rules(num_players=len(a.agents)), seed=a.seed, workers=a.workers)
     print(r.summary(), flush=True)

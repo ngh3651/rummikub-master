@@ -99,3 +99,66 @@ def test_layout_tracker_counts_drags():
     # B10 K10 from the rack + R10 taken off the run to make a group: 3 drags
     assert t.play(C("R10 R11 R12 R13 B10 K10")) == 3
     assert seconds(6) == 27.0 and drags_within(30) == 6 and drags_within(60) == 14
+
+
+def _before_a_draw(seed, n_moves):
+    """A 2-player game (split draws) after ``n_moves`` greedy moves, player to move drawing."""
+    g = GameState.new(Rules(num_players=2), seed=seed, split_draws=True)
+    greedy = make_agent("greedy-tiles")
+    for _ in range(n_moves):
+        g.step(greedy.act(g.observation()))
+    return g
+
+
+def test_draw_luck_averages_zero_over_the_pool():
+    """The luck of a draw is W(tile drawn) minus W's mean over the pool, so over every tile
+    the pool could give (each equally likely) it averages exactly 0: the adjusted result
+    keeps the result's expectation whatever the network says."""
+    from rummikub.luck import LuckMeter
+
+    meter = LuckMeter()
+    for seed, n in ((3, 4), (8, 11)):
+        g = _before_a_draw(seed, n)
+        assert g.pool and not g.done
+        end = 0 if g.current % 2 else -1          # where this seat's draw comes from
+        lucks = []
+        for k in range(len(g.pool)):              # every tile in the pool, as the one drawn
+            h = GameState.new(Rules(num_players=2), seed=seed, split_draws=True)
+            h.hands, h.table, h.melded, h.current = g.hands, g.table, g.melded, g.current
+            h.pool = list(g.pool)
+            h.pool[k], h.pool[end] = h.pool[end], h.pool[k]
+            for a in (0, 1):
+                lucks.append((a, meter.draw_luck(h, a)))
+        for a in (0, 1):
+            xs = [x for b, x in lucks if b == a]
+            assert abs(sum(xs) / len(xs)) < 1e-6
+            assert max(xs) - min(xs) > 1e-3     # the tile drawn does matter
+        # one seat's luck is the other's loss
+        assert all(abs(x + y) < 1e-6 for (_, x), (_, y) in zip(lucks[0::2], lucks[1::2]))
+
+
+class _FixedLuck:
+    """Plumbing only: every draw of seat a counts as +0.01 of luck, the other seat's -0.01."""
+
+    def draw_luck(self, g, a):
+        return 0.01 if g.current == a else -0.01
+
+
+def test_duplicate_match_with_luck(tmp_path, monkeypatch):
+    import rummikub.arena as arena
+
+    monkeypatch.setattr(arena, "_METER", _FixedLuck())  # the forked workers inherit it
+    out = tmp_path / "games.jsonl"
+    r = run_duplicate_parallel(["greedy-tiles", "hoarder99"], 2, seed=7, workers=2, out=str(out), luck=True)
+    assert r.adjusted is not None and len(r.adjusted) == 2
+    rows = [json.loads(line) for line in out.read_text().splitlines()]
+    assert len(rows) == 4 and all("luck" in x and x["luck"] != 0 for x in rows)
+    # adjusted = result minus luck, game by game
+    by = {(x["seed"], x["seats"][0]): x for x in rows}
+    for d, adj in enumerate(r.adjusted):
+        a, b = by[(7 + d, 0)], by[(7 + d, 1)]
+        assert abs(adj - (a["rewards"][0] - a["luck"] + b["rewards"][0] - b["luck"]) / 2) < 1e-9
+    assert "luck-adjusted" in r.summary()
+    # resumes without playing again
+    again = run_duplicate_parallel(["greedy-tiles", "hoarder99"], 2, seed=7, workers=2, out=str(out), luck=True)
+    assert again.adjusted == r.adjusted and len(out.read_text().splitlines()) == 4
