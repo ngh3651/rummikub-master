@@ -151,6 +151,46 @@ def test_best_plays_and_forced_mobility_match_one_solve_each():
             assert solver.best_plays(mand, rack, ws[:3], mp, backend="python") == want[:3]
 
 
+def _no_solve(*args, **kwargs):
+    raise AssertionError("solved instead of recalled")
+
+
+def test_after_states_recalled_from_the_batched_answers(monkeypatch):
+    """The trainer encodes the state right after a value agent's move. Its mobility is
+    answered from what the agent's batched calls found (solver.max_placed), with no solve,
+    and equals a solve: after each draw, after each candidate play, and after a pass."""
+    rng = random.Random(9)
+    checked = 0
+    for i, (mand, rack, mp) in enumerate(_draw_positions(6, seed=9)):
+        if i % 3:
+            continue
+        # as ValueAgent.analyse: candidates, then the draws, then the mobility after each play
+        best = solver.best_plays(mand, rack, _weight_sets(rng, rack, 4), mp, backend="rust")
+        plays = [u for u in best if u is not None and sum(u)]
+        types = [t for t in range(NUM_TYPES) if mand[t] + rack[t] < 2]
+        draws = solver.mobility_draws(mand, rack, types, mp, backend="rust")
+        table = mand if mp == 0 else [0] * NUM_TYPES
+        after = solver.forced_mobilities(table, rack, plays, backend="rust")
+        want = {(tuple(mand), tuple(rack), mp): 0 if best[0] is None else sum(best[0])}
+        for t, k in zip(types, draws):
+            want[(tuple(mand), tuple(c + (u == t) for u, c in enumerate(rack)), mp)] = k
+        for S, k in zip(plays, after):
+            want[(tuple(a + b for a, b in zip(table, S)), tuple(a - b for a, b in zip(rack, S)), 0)] = k
+        with monkeypatch.context() as m:
+            m.setattr(solver, "solve", _no_solve)
+            for (mm, oo, p), k in want.items():
+                assert solver.max_placed(list(mm), list(oo), p, backend="rust") == k
+        for (mm, oo, p), k in want.items():
+            r = solver.solve(list(mm), list(oo), None, p, with_arrangement=False, backend="rust")
+            assert (0 if r is None else r.num_used) == k
+            checked += 1
+    assert checked > 300
+    # a problem none of them answered is solved
+    mand, rack, mp = _draw_positions(1, seed=10)[0]
+    r = solver.solve(mand, rack, None, mp, with_arrangement=False, backend="rust")
+    assert solver.max_placed(mand, rack, mp, backend="rust") == (0 if r is None else r.num_used)
+
+
 def test_states_from_real_games_identical():
     agents = [GreedyAgent("tiles"), RandomAgent(seed=3), GreedyAgent("points"), RandomAgent(seed=4)]
     rng = random.Random(11)

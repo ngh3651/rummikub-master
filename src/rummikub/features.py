@@ -53,10 +53,9 @@ def mobility(rules: Rules, hand, table, melded_me: bool) -> np.ndarray:
     if n == 0:
         return np.array([0.0, 0.0, 1.0], dtype=np.float32)
     if melded_me:
-        res = solver.solve(table, hand, None, with_arrangement=False)
+        k = solver.max_placed(table, hand)
     else:
-        res = solver.solve(_EMPTY, hand, None, min_points=rules.initial_meld, with_arrangement=False)
-    k = res.num_used if res is not None else 0
+        k = solver.max_placed(_EMPTY, hand, rules.initial_meld)
     return mobility_of(k, n)
 
 
