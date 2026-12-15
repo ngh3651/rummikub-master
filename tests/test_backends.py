@@ -115,9 +115,16 @@ def test_best_plays_and_forced_mobility_match_one_solve_each():
         want = [None if r is None else r.used for r in want]
         assert solver.best_plays(mand, rack, ws, mp, backend="rust") == want
         if i % 4 == 0:  # the fallback when the list of states grows too big
-            wpres = [solver._prefix_weights(rack, w) for w in ws]
-            fallback = solver._core.best_plays(mand, rack, wpres, mp, max_nodes=1)
+            fallback, after = solver._core.best_plays(mand, rack, ws, mp, max_nodes=1, mobility=True)
             assert [None if r is None else list(r[1]) for r in fallback] == want
+            assert after == []  # no list of states, so no mobility after the plays either
+        # best_plays kept the largest play for this problem: the draws reuse it as their
+        # lower bound and must give the same answers as when they find it themselves
+        types = [t for t in range(NUM_TYPES) if mand[t] + rack[t] < 2]
+        assert solver._last["key"] == (tuple(mand), tuple(rack), mp)
+        assert solver._last["base"] == (float("-inf") if want[0] is None else sum(want[0]))
+        assert solver.mobility_draws(mand, rack, types, mp, backend="rust") == \
+            [0 if r is None else int(round(r)) for r in solver._core.mobility_draws(mand, rack, types, mp)]
         # the mobility after each of these plays, as an after-state's features need it
         table = mand if mp == 0 else [0] * NUM_TYPES
         plays = [u for u in want if u is not None and sum(u)] + [[0] * NUM_TYPES]
@@ -126,7 +133,16 @@ def test_best_plays_and_forced_mobility_match_one_solve_each():
             r = solver.solve([a + b for a, b in zip(table, S)], [a - b for a, b in zip(rack, S)], None,
                              with_arrangement=False, backend="rust")
             expect.append(0 if r is None else r.num_used)
+        # melded: best_plays also kept the mobility after each of its plays (same list of
+        # states); unmelded, the meld rule differs, so nothing is kept and all is solved
+        kept = solver._last["after"]
+        if mp == 0:
+            assert all(tuple(S) in kept for S in plays[:-1])
+            assert all(kept[tuple(S)] == m for S, m in zip(plays, expect) if tuple(S) in kept)
+        else:
+            assert solver._last["key"] != (tuple(table), tuple(rack), 0)
         assert solver.forced_mobilities(table, rack, plays, backend="rust") == expect
+        assert [0 if r is None else r for r in solver._core.forced_mobility(table, rack, plays)] == expect
         if i % 4 == 0:
             fallback = solver._core.forced_mobility(table, rack, plays, max_nodes=1)
             assert [0 if r is None else r for r in fallback] == expect
